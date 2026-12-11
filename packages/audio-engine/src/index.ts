@@ -5,12 +5,19 @@ import {
   type ParsedMidi,
 } from '@noteloo/shared';
 import * as Tone from 'tone';
+import { ConcertGrandInstrument } from './concertGrand.js';
+
+export {
+  CONCERT_GRAND_ANCHOR_MIDIS,
+  ConcertGrandInstrument,
+  getConcertGrandPcmBank,
+} from './concertGrand.js';
 
 export function midiNumberToFrequency(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-function createSynthForPreset(preset: AudioEngineConfig['preset']): Tone.PolySynth {
+function createSynthForPreset(preset: Exclude<AudioEngineConfig['preset'], 'concert-grand'>): Tone.PolySynth {
   switch (preset) {
     case 'electric-rhodes':
       return new Tone.PolySynth(Tone.FMSynth, {
@@ -27,18 +34,10 @@ function createSynthForPreset(preset: AudioEngineConfig['preset']): Tone.PolySyn
         envelope: { attack: 0.03, decay: 0.9, sustain: 0.45, release: 1.6 },
       });
     case 'soft-felt':
+    default:
       return new Tone.PolySynth(Tone.Synth, {
         oscillator: { type: 'triangle' },
         envelope: { attack: 0.02, decay: 1.1, sustain: 0.2, release: 1.4 },
-      });
-    case 'concert-grand':
-    default:
-      return new Tone.PolySynth(Tone.AMSynth, {
-        harmonicity: 2.0,
-        oscillator: { type: 'triangle8' },
-        envelope: { attack: 0.004, decay: 1.6, sustain: 0.18, release: 1.25 },
-        modulation: { type: 'sine' },
-        modulationEnvelope: { attack: 0.002, decay: 0.45, sustain: 0.05, release: 0.3 },
       });
   }
 }
@@ -47,12 +46,14 @@ function createSynthForPreset(preset: AudioEngineConfig['preset']): Tone.PolySyn
  * Audio-clock-synchronized Tone.js engine for real-time MIDI playback & live keyboard input.
  */
 export class PianoAudioEngine {
+  private grandPiano: ConcertGrandInstrument | null = null;
   private synth: Tone.PolySynth | null = null;
   private eq: Tone.EQ3 | null = null;
   private reverb: Tone.Reverb | null = null;
   private gain: Tone.Gain | null = null;
   private currentPreset: AudioEngineConfig['preset'] = 'concert-grand';
   private initialized = false;
+  private startPromise: Promise<void> | null = null;
 
   // Audio-clock transport tracking
   private isPlaying = false;
@@ -65,21 +66,66 @@ export class PianoAudioEngine {
   private readonly sustainedFreqs = new Set<number>();
 
   async ensureStarted(config: AudioEngineConfig): Promise<void> {
-    await Tone.start();
-    if (!this.initialized) {
+    if (this.initialized) {
+      this.applyConfig(config);
+      return;
+    }
+    if (this.startPromise) {
+      await this.startPromise;
+      this.applyConfig(config);
+      return;
+    }
+
+    this.startPromise = (async () => {
+      await Tone.start();
+      if (this.initialized) return;
+
       this.gain = new Tone.Gain(config.masterVolume).toDestination();
-      this.reverb = new Tone.Reverb({ decay: 2.4, wet: config.reverbWet }).connect(this.gain);
+      this.reverb = new Tone.Reverb({ decay: 2.6, wet: config.reverbWet }).connect(this.gain);
+      await this.reverb.ready;
       this.eq = new Tone.EQ3({
         low: config.eqLow,
         mid: 0,
         high: config.eqHigh,
       }).connect(this.reverb);
-      this.currentPreset = config.preset;
-      this.synth = createSynthForPreset(config.preset).connect(this.eq);
-      this.synth.maxPolyphony = 48;
+
+      this.mountInstrument(config.preset);
+      this.playbackRate = config.playbackRate;
       this.initialized = true;
+    })();
+
+    try {
+      await this.startPromise;
+    } finally {
+      this.startPromise = null;
+    }
+  }
+
+  private mountInstrument(preset: AudioEngineConfig['preset']): void {
+    if (!this.eq) return;
+    this.currentPreset = preset;
+    if (preset === 'concert-grand') {
+      this.grandPiano = new ConcertGrandInstrument(this.eq);
+      this.grandPiano.setSustain(this.sustainDown);
+      this.synth = null;
     } else {
-      this.applyConfig(config);
+      this.grandPiano = null;
+      this.synth = createSynthForPreset(preset).connect(this.eq);
+      this.synth.maxPolyphony = 48;
+    }
+  }
+
+  private disposeActiveInstrument(): void {
+    this.sustainedFreqs.clear();
+    if (this.grandPiano) {
+      this.grandPiano.releaseAll();
+      this.grandPiano.dispose();
+      this.grandPiano = null;
+    }
+    if (this.synth) {
+      this.synth.releaseAll();
+      this.synth.dispose();
+      this.synth = null;
     }
   }
 
@@ -98,12 +144,8 @@ export class PianoAudioEngine {
       this.eq.high.value = config.eqHigh;
     }
     if (config.preset !== this.currentPreset && this.eq) {
-      const old = this.synth;
-      this.currentPreset = config.preset;
-      this.synth = createSynthForPreset(config.preset).connect(this.eq);
-      this.synth.maxPolyphony = 48;
-      old?.releaseAll();
-      old?.dispose();
+      this.disposeActiveInstrument();
+      this.mountInstrument(config.preset);
     }
   }
 
@@ -129,6 +171,7 @@ export class PianoAudioEngine {
     const pos = this.getCurrentSongTime();
     this.isPlaying = false;
     this.anchorSongTime = pos;
+    this.grandPiano?.releaseAll();
     this.synth?.releaseAll();
     return pos;
   }
@@ -136,6 +179,7 @@ export class PianoAudioEngine {
   seek(songTime: number, notes: AudioPlayableNote[]): void {
     this.anchorSongTime = songTime;
     this.anchorAudioTime = Tone.getContext().currentTime;
+    this.grandPiano?.releaseAll();
     this.synth?.releaseAll();
     this.scheduledNextIndex = this.findStartIndex(notes, songTime);
   }
@@ -150,10 +194,12 @@ export class PianoAudioEngine {
 
   /**
    * Lookahead audio scheduler called from animation frame / interval.
-   * Schedules notes directly onto the Web Audio clock 120ms ahead for rock-solid timing.
+   * Schedules notes directly onto the Web Audio clock 140ms ahead for rock-solid timing.
    */
   pumpLookahead(lookaheadSec = 0.14): void {
-    if (!this.isPlaying || !this.synth || this.activeNotes.length === 0) return;
+    if (!this.isPlaying || (!this.grandPiano && !this.synth) || this.activeNotes.length === 0) {
+      return;
+    }
     const nowAudio = Tone.getContext().currentTime;
     const songNow = this.anchorSongTime + (nowAudio - this.anchorAudioTime) * this.playbackRate;
     const horizonSong = songNow + lookaheadSec * this.playbackRate;
@@ -165,13 +211,21 @@ export class PianoAudioEngine {
       const triggerAudioTime = nowAudio + deltaSong / this.playbackRate;
       const effectiveDuration = note.audioDuration ?? note.duration;
       const durAudio = Math.max(0.04, effectiveDuration / this.playbackRate);
-      const freq = midiNumberToFrequency(note.midi);
-      this.synth.triggerAttackRelease(freq, durAudio, triggerAudioTime, note.velocity);
+      if (this.grandPiano) {
+        this.grandPiano.triggerAttackRelease(note.midi, durAudio, triggerAudioTime, note.velocity);
+      } else if (this.synth) {
+        const freq = midiNumberToFrequency(note.midi);
+        this.synth.triggerAttackRelease(freq, durAudio, triggerAudioTime, note.velocity);
+      }
       this.scheduledNextIndex += 1;
     }
   }
 
   noteOn(midi: number, velocity: number): void {
+    if (this.grandPiano) {
+      this.grandPiano.noteOn(midi, velocity, Tone.now());
+      return;
+    }
     if (!this.synth) return;
     const freq = midiNumberToFrequency(midi);
     this.sustainedFreqs.delete(freq);
@@ -179,6 +233,10 @@ export class PianoAudioEngine {
   }
 
   noteOff(midi: number): void {
+    if (this.grandPiano) {
+      this.grandPiano.noteOff(midi, Tone.now());
+      return;
+    }
     if (!this.synth) return;
     const freq = midiNumberToFrequency(midi);
     if (this.sustainDown) {
@@ -189,7 +247,9 @@ export class PianoAudioEngine {
   }
 
   setSustain(down: boolean): void {
-    if (this.sustainDown && !down && this.synth) {
+    if (this.grandPiano) {
+      this.grandPiano.setSustain(down, Tone.now());
+    } else if (this.sustainDown && !down && this.synth) {
       for (const freq of this.sustainedFreqs) {
         this.synth.triggerRelease(freq, Tone.now());
       }
@@ -200,20 +260,21 @@ export class PianoAudioEngine {
 
   releaseAll(): void {
     this.sustainedFreqs.clear();
+    this.grandPiano?.releaseAll();
     this.synth?.releaseAll();
   }
 
   dispose(): void {
     this.isPlaying = false;
-    this.synth?.dispose();
+    this.disposeActiveInstrument();
     this.eq?.dispose();
     this.reverb?.dispose();
     this.gain?.dispose();
-    this.synth = null;
     this.eq = null;
     this.reverb = null;
     this.gain = null;
     this.initialized = false;
+    this.startPromise = null;
   }
 
   private findStartIndex(notes: AudioPlayableNote[], songTime: number): number {
@@ -247,25 +308,39 @@ export async function renderMidiToAudioBuffer(
   const toneBuf = await Tone.Offline(
     async () => {
       const gain = new Tone.Gain(config.masterVolume).toDestination();
-      const reverb = new Tone.Reverb({ decay: 2.2, wet: config.reverbWet }).connect(gain);
+      const reverb = new Tone.Reverb({ decay: 2.4, wet: config.reverbWet }).connect(gain);
       await reverb.generate();
       const eq = new Tone.EQ3({ low: config.eqLow, mid: 0, high: config.eqHigh }).connect(reverb);
-      const synth = createSynthForPreset(config.preset).connect(eq);
-      synth.maxPolyphony = 48;
 
-      for (const note of audibleNotes) {
-        const effectiveDur = note.audioDuration ?? note.duration;
-        const noteEnd = note.time + effectiveDur;
-        const relTime = Math.max(0, note.time - startTime);
-        if (relTime >= duration) continue;
-        const remainingDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
-        const dur = Math.max(0.05, Math.min(remainingDur, duration - relTime));
-        synth.triggerAttackRelease(
-          midiNumberToFrequency(note.midi),
-          dur,
-          relTime,
-          note.velocity,
-        );
+      if (config.preset === 'concert-grand') {
+        const grand = new ConcertGrandInstrument(eq);
+        for (const note of audibleNotes) {
+          const effectiveDur = note.audioDuration ?? note.duration;
+          const noteEnd = note.time + effectiveDur;
+          const relTime = Math.max(0, note.time - startTime);
+          if (relTime >= duration) continue;
+          const remainingDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
+          const dur = Math.max(0.05, Math.min(remainingDur, duration - relTime));
+          grand.triggerAttackRelease(note.midi, dur, relTime, note.velocity);
+        }
+      } else {
+        const synth = createSynthForPreset(config.preset).connect(eq);
+        synth.maxPolyphony = 48;
+
+        for (const note of audibleNotes) {
+          const effectiveDur = note.audioDuration ?? note.duration;
+          const noteEnd = note.time + effectiveDur;
+          const relTime = Math.max(0, note.time - startTime);
+          if (relTime >= duration) continue;
+          const remainingDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
+          const dur = Math.max(0.05, Math.min(remainingDur, duration - relTime));
+          synth.triggerAttackRelease(
+            midiNumberToFrequency(note.midi),
+            dur,
+            relTime,
+            note.velocity,
+          );
+        }
       }
     },
     duration,

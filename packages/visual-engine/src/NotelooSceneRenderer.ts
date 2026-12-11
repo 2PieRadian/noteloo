@@ -30,8 +30,14 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   NOTE_3D_BLACK_TIMING_HIT_Y,
   NOTE_3D_WHITE_TIMING_HIT_Y,
+  NOTE_COALESCE_THRESHOLD,
+  NOTE_CONSECUTIVE_MIN_GAP_2D,
+  NOTE_CONSECUTIVE_MIN_GAP_3D,
   NoteRectLayoutPool,
+  buildNextSameKeyMap,
+  computeConsecutiveNoteGap,
   resolve3DNotePlacement,
+  resolveStudioFallingNoteTopY,
   type Note3DPlacement,
 } from './noteLayout.js';
 import {
@@ -491,6 +497,7 @@ export class NotelooSceneRenderer {
 
   // Scratch objects (zero allocations in frame loop)
   private readonly visibleNotes: MidiNote[] = [];
+  private readonly nextSameKeyByNote = new Map<MidiNote, MidiNote>();
   private readonly noteLayoutPool = new NoteRectLayoutPool(MAX_FALLING_NOTES);
   private readonly activeKeyVelocities = new Float32Array(88);
   private readonly prevKeyVelocities = new Float32Array(88);
@@ -1016,6 +1023,7 @@ export class NotelooSceneRenderer {
 
   setMidi(midi: ParsedMidi | null): void {
     this.midiIndex = buildMidiIndex(midi);
+    buildNextSameKeyMap(this.midiIndex.notes, this.nextSameKeyByNote);
   }
 
   setLiveNoteMode(enabled: boolean): void {
@@ -1379,7 +1387,7 @@ export class NotelooSceneRenderer {
     }
 
     // 1. Update Falling Notes (Studio) or Upward-Rising Notes (Live) as simple customizable rectangles
-    const minNoteGap = is2D ? 0.035 : 0.05;
+    const minNoteGap = is2D ? NOTE_CONSECUTIVE_MIN_GAP_2D : NOTE_CONSECUTIVE_MIN_GAP_3D;
     let renderedNotes = 0;
     this.noteLayoutPool.reset();
 
@@ -1477,10 +1485,32 @@ export class NotelooSceneRenderer {
             : NOTE_3D_WHITE_TIMING_HIT_Y;
         const noteLen = Math.max(0.14, n.duration * fallSpeed * noteCfg.noteLengthScale);
         const bottomY = keyHitY + (n.time - songTime) * fallSpeed;
-        const topY = bottomY + noteLen;
+        const topY = resolveStudioFallingNoteTopY(
+          n,
+          bottomY,
+          noteLen,
+          fallSpeed,
+          minNoteGap,
+          this.nextSameKeyByNote,
+          NOTE_COALESCE_THRESHOLD,
+        );
         if (topY <= keyHitY) continue;
 
-        this.noteLayoutPool.pushOrdered(i, n.midi, bottomY, topY, keyHitY, minNoteGap);
+        const prevBottomY = this.noteLayoutPool.peekLastBottomY(n.midi);
+        const gapFromPrev =
+          prevBottomY !== null
+            ? computeConsecutiveNoteGap(bottomY - prevBottomY, minNoteGap)
+            : minNoteGap;
+
+        this.noteLayoutPool.pushOrdered(
+          i,
+          n.midi,
+          bottomY,
+          topY,
+          keyHitY,
+          gapFromPrev,
+          NOTE_COALESCE_THRESHOLD,
+        );
       }
 
       for (let i = 0; i < this.noteLayoutPool.count && renderedNotes < MAX_FALLING_NOTES; i++) {

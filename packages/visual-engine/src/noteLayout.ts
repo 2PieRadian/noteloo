@@ -1,10 +1,14 @@
 import type { PianoKeyGeometry } from '@noteloo/midi-engine';
+import type { MidiNote } from '@noteloo/shared';
 
 export const NOTE_3D_WHITE_TIMING_HIT_Y = 0.14;
 export const NOTE_3D_WHITE_INSIDE_FLOOR_Y = 0.02;
 export const NOTE_3D_BLACK_TIMING_HIT_Y = 0.27;
 export const NOTE_3D_BLACK_INSIDE_FLOOR_Y = 0.16;
 export const NOTE_3D_BLACK_KEY_SIDE_CLEARANCE = 0.002;
+export const NOTE_CONSECUTIVE_MIN_GAP_2D = 0.15;
+export const NOTE_CONSECUTIVE_MIN_GAP_3D = 0.2;
+export const NOTE_COALESCE_THRESHOLD = 0.004;
 
 export interface Note3DPlacement {
   visible: boolean;
@@ -169,6 +173,16 @@ export class NoteRectLayoutPool {
   }
 
   /**
+   * Returns the most recently pushed bottomY for `midi`, or null if none.
+   */
+  peekLastBottomY(midi: number): number | null {
+    const keyIdx = midi - 21;
+    if (keyIdx < 0 || keyIdx >= 88) return null;
+    const slot = this.lastIdxByKey[keyIdx]!;
+    return slot !== -1 ? this.items[slot]!.bottomY : null;
+  }
+
+  /**
    * Appends a candidate in ascending bottomY order (time-sorted MIDI notes).
    * Coalesces simultaneous same-key strikes and clamps earlier rectangles so
    * consecutive presses never overlap.
@@ -280,4 +294,71 @@ export class NoteRectLayoutPool {
       this.lastIdxByKey[keyIdx] = idx;
     }
   }
+}
+
+/**
+ * Indexes each time-sorted MIDI note to the immediately following note on the
+ * same key (21..108) so falling-note layout can clamp overlapping same-key tails
+ * even after the subsequent strike passes below the piano hit line.
+ */
+export function buildNextSameKeyMap(
+  notes: readonly MidiNote[],
+  out: Map<MidiNote, MidiNote> = new Map(),
+): Map<MidiNote, MidiNote> {
+  out.clear();
+  const lastByKey = new Array<MidiNote | undefined>(88);
+  for (let i = 0; i < notes.length; i++) {
+    const note = notes[i]!;
+    const keyIdx = note.midi - 21;
+    if (keyIdx < 0 || keyIdx >= 88) continue;
+    const prev = lastByKey[keyIdx];
+    if (prev) {
+      out.set(prev, note);
+    }
+    lastByKey[keyIdx] = note;
+  }
+  return out;
+}
+
+/**
+ * Computes the vertical gap between two consecutive strikes on the same key,
+ * preserving at least 55% of ultra-fast double-note separation so rapid strikes
+ * remain visually distinct instead of vanishing.
+ */
+export function computeConsecutiveNoteGap(
+  verticalSeparation: number,
+  targetMinGap: number,
+): number {
+  if (verticalSeparation <= 0) return 0;
+  return Math.min(targetMinGap, verticalSeparation * 0.45);
+}
+
+/**
+ * Resolves a falling note's upper Y edge, clamping against the next non-coalesced
+ * strike on the same key so an earlier overlapping note never pops back up after
+ * the subsequent strike finishes.
+ */
+export function resolveStudioFallingNoteTopY(
+  note: MidiNote,
+  bottomY: number,
+  rawNoteLen: number,
+  fallSpeed: number,
+  minNoteGap: number,
+  nextSameKeyByNote: ReadonlyMap<MidiNote, MidiNote>,
+  coalesceThreshold = NOTE_COALESCE_THRESHOLD,
+): number {
+  let topY = bottomY + rawNoteLen;
+  let next = nextSameKeyByNote.get(note);
+  while (next && (next.time - note.time) * fallSpeed <= coalesceThreshold) {
+    next = nextSameKeyByNote.get(next);
+  }
+  if (next) {
+    const separation = (next.time - note.time) * fallSpeed;
+    const gap = computeConsecutiveNoteGap(separation, minNoteGap);
+    const maxTopY = bottomY + separation - gap;
+    if (topY > maxTopY) {
+      topY = maxTopY;
+    }
+  }
+  return topY;
 }

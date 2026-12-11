@@ -30,19 +30,26 @@ import {
   BLACK_KEY_REST_TOP_Y,
   NOTE_3D_BLACK_INSIDE_FLOOR_Y,
   NOTE_3D_WHITE_INSIDE_FLOOR_Y,
+  NOTE_COALESCE_THRESHOLD,
+  NOTE_CONSECUTIVE_MIN_GAP_2D,
+  NOTE_CONSECUTIVE_MIN_GAP_3D,
   NOTE_RECT_FRAGMENT,
   NOTE_RECT_VERTEX,
   NoteRectLayoutPool,
   PIANO_KEYBED_TOP_Y,
   PIANO_KEY_FINISH_PRESETS,
   WHITE_KEY_REST_TOP_Y,
+  buildNextSameKeyMap,
   compute2DKeyMetrics,
+  computeConsecutiveNoteGap,
   computeKeyPressAngle,
   createRoundedNoteGeometry,
   resolve3DNotePlacement,
+  resolveStudioFallingNoteTopY,
 } from '@noteloo/visual-engine';
 import { evaluateKeyframesAtTime, useStudioStore, createBlankLocalProject } from '@noteloo/editor-core';
 import { estimateExportSizeMb, resolveExportDimensions } from '@noteloo/render-engine';
+import { CONCERT_GRAND_ANCHOR_MIDIS, getConcertGrandPcmBank } from '@noteloo/audio-engine';
 
 describe('MIDI Engine & 88-Key Layout', () => {
   it('generates exact 88 piano keys (A0..C8) and 61 piano keys (C2..C7)', () => {
@@ -489,6 +496,164 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(liveActive[1]!.topY).toBeCloseTo(hitY + 0.18, 5);
   });
 
+  it('never re-grows a double-pressed note after the second note finishes and increases consecutive spacing', () => {
+    const midi: ParsedMidi = {
+      id: 'double-note-test',
+      fileName: 'double.mid',
+      name: 'Double Note Regression',
+      duration: 4,
+      ppq: 480,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tempos: [{ time: 0, ticks: 0, bpm: 120 }],
+      totalNotes: 4,
+      minPitch: 48,
+      maxPitch: 52,
+      tracks: [
+        {
+          index: 0,
+          name: 'Left Hand - Bass',
+          instrument: 'Acoustic Grand Piano',
+          channel: 0,
+          noteCount: 4,
+          color: '#22D3EE',
+          muted: false,
+          solo: false,
+          visible: true,
+          hand: 'left',
+          notes: [
+            // Double note on C3 (MIDI 48) where note1's duration extends past note2's release
+            {
+              id: 'lh-1',
+              midi: 48,
+              name: 'C3',
+              time: 1.0,
+              duration: 1.1,
+              velocity: 0.85,
+              ticks: 960,
+              durationTicks: 1056,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'left',
+            },
+            {
+              id: 'lh-2',
+              midi: 48,
+              name: 'C3',
+              time: 1.3,
+              duration: 0.25,
+              velocity: 0.9,
+              ticks: 1248,
+              durationTicks: 240,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'left',
+            },
+            // Non-sudden two consecutive notes on E3 (MIDI 52) with a tiny 15ms gap
+            {
+              id: 'lh-3',
+              midi: 52,
+              name: 'E3',
+              time: 2.0,
+              duration: 0.285,
+              velocity: 0.8,
+              ticks: 1920,
+              durationTicks: 273,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'left',
+            },
+            {
+              id: 'lh-4',
+              midi: 52,
+              name: 'E3',
+              time: 2.3,
+              duration: 0.3,
+              velocity: 0.82,
+              ticks: 2208,
+              durationTicks: 288,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'left',
+            },
+          ],
+          sustainEvents: [],
+        },
+      ],
+    };
+
+    const index = buildMidiIndex(midi);
+    const nextSameKey = buildNextSameKeyMap(index.notes);
+    const pool = new NoteRectLayoutPool(32);
+    const hitY = -3.3;
+    const fallSpeed = 6.5 * 0.72;
+    const minNoteGap = NOTE_CONSECUTIVE_MIN_GAP_2D;
+
+    expect(NOTE_CONSECUTIVE_MIN_GAP_2D).toBeGreaterThanOrEqual(0.14);
+    expect(NOTE_CONSECUTIVE_MIN_GAP_3D).toBeGreaterThanOrEqual(0.18);
+
+    const simulateFrame = (songTime: number) => {
+      const visible: typeof index.notes = [];
+      const keyVels = new Float32Array(88);
+      queryVisibleNotes(index, songTime, 4.0, 0.35, visible, keyVels);
+      pool.reset();
+      for (let i = 0; i < visible.length; i++) {
+        const n = visible[i]!;
+        const bottomY = hitY + (n.time - songTime) * fallSpeed;
+        const noteLen = Math.max(0.14, n.duration * fallSpeed);
+        const topY = resolveStudioFallingNoteTopY(
+          n,
+          bottomY,
+          noteLen,
+          fallSpeed,
+          minNoteGap,
+          nextSameKey,
+          NOTE_COALESCE_THRESHOLD,
+        );
+        if (topY <= hitY) continue;
+        const prevBottom = pool.peekLastBottomY(n.midi);
+        const gapFromPrev =
+          prevBottom !== null
+            ? computeConsecutiveNoteGap(bottomY - prevBottom, minNoteGap)
+            : minNoteGap;
+        pool.pushOrdered(i, n.midi, bottomY, topY, hitY, gapFromPrev, NOTE_COALESCE_THRESHOLD);
+      }
+      return pool.items
+        .slice(0, pool.count)
+        .filter((r) => r.active)
+        .map((r) => ({ midi: r.midi, bottomY: r.bottomY, topY: r.topY }));
+    };
+
+    // Before reaching piano (t = 0.8): both C3 notes visible with >= 0.15 spacing
+    const beforeHit = simulateFrame(0.8).filter((r) => r.midi === 48);
+    expect(beforeHit).toHaveLength(2);
+    expect(beforeHit[1]!.bottomY - beforeHit[0]!.topY).toBeCloseTo(NOTE_CONSECUTIVE_MIN_GAP_2D, 5);
+
+    // Non-sudden consecutive E3 notes (15ms MIDI gap = ~0.07 world units) are widened to minNoteGap
+    const consecutiveE3 = simulateFrame(1.6).filter((r) => r.midi === 52);
+    expect(consecutiveE3).toHaveLength(2);
+    expect(consecutiveE3[1]!.bottomY - consecutiveE3[0]!.topY).toBeCloseTo(
+      NOTE_CONSECUTIVE_MIN_GAP_2D,
+      5,
+    );
+
+    // When second C3 note reaches piano (t = 1.3), first note has vanished
+    const atSecondStrike = simulateFrame(1.3).filter((r) => r.midi === 48);
+    expect(atSecondStrike).toHaveLength(1);
+    expect(atSecondStrike[0]!.bottomY).toBeCloseTo(hitY, 5);
+
+    // After second C3 note ends (t = 1.56) and even after pastTailSec expires (t = 1.95),
+    // first C3 note (whose raw duration lasts until 2.1) must NEVER grow back up
+    expect(simulateFrame(1.56).filter((r) => r.midi === 48)).toHaveLength(0);
+    expect(simulateFrame(1.95).filter((r) => r.midi === 48)).toHaveLength(0);
+
+    // Ultra-fast double tap (30ms apart) still leaves both notes visibly distinct
+    const fastSep = 0.03 * fallSpeed;
+    const fastGap = computeConsecutiveNoteGap(fastSep, minNoteGap);
+    expect(fastGap).toBeGreaterThan(0.05);
+    expect(fastGap).toBeLessThan(fastSep * 0.5);
+  });
+
   it('validates, computes, stores, and keyframes customizable 2D piano key height', () => {
     expect(DEFAULT_SCENE_CONFIG.piano.keyHeight2D).toBe(1);
     expect(DEFAULT_SCENE_CONFIG.piano.keyFinish).toBe('matte');
@@ -653,6 +818,65 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(cs4Hit.visible).toBe(true);
     expect(cs4Hit.bottomY).toBe(NOTE_3D_BLACK_INSIDE_FLOOR_Y);
     expect(cs4Hit.wingLift).toBe(0);
+  });
+
+  it('synthesizes click-free, decaying, stereo-soundboard Concert Grand PCM buffers across 88 keys', () => {
+    const sr = 48000;
+    const bank = getConcertGrandPcmBank(sr);
+    expect(bank.sampleRate).toBe(sr);
+    expect(bank.notes.size).toBe(CONCERT_GRAND_ANCHOR_MIDIS.length);
+
+    for (const midi of CONCERT_GRAND_ANCHOR_MIDIS) {
+      const pair = bank.notes.get(midi)!;
+      expect(pair).toBeDefined();
+      for (const layer of [pair.soft, pair.forte]) {
+        expect(layer.length).toBeGreaterThan(sr * 0.6);
+        // Zero-click smooth onset
+        expect(layer[0]).toBe(0);
+
+        let peak = 0;
+        let earlySq = 0;
+        let tailSq = 0;
+        let nonFiniteCount = 0;
+        const earlyLen = Math.floor(sr * 0.15);
+        const tailStart = Math.max(earlyLen, layer.length - Math.floor(sr * 0.1));
+        for (let i = 0; i < layer.length; i++) {
+          const v = layer[i]!;
+          if (!Number.isFinite(v)) nonFiniteCount += 1;
+          const av = Math.abs(v);
+          if (av > peak) peak = av;
+          if (i < earlyLen) earlySq += v * v;
+          if (i >= tailStart) tailSq += v * v;
+        }
+        expect(nonFiniteCount).toBe(0);
+        expect(peak).toBeGreaterThan(0.08);
+        expect(peak).toBeLessThanOrEqual(0.75);
+        const earlyRms = Math.sqrt(earlySq / earlyLen);
+        const tailRms = Math.sqrt(tailSq / (layer.length - tailStart));
+        expect(tailRms).toBeLessThan(earlyRms * 0.25);
+      }
+    }
+
+    // Bass strings sustain significantly longer than top treble strings
+    const bassForte = bank.notes.get(21)!.forte;
+    const trebleForte = bank.notes.get(106)!.forte;
+    expect(bassForte.length).toBeGreaterThan(trebleForte.length * 4);
+
+    // Stereo soundboard IR is decorrelated L vs R and energy-normalized
+    expect(bank.soundboardIrL.length).toBe(bank.soundboardIrR.length);
+    let irDiff = 0;
+    let irEnergy = 0;
+    let irNonFinite = 0;
+    for (let i = 0; i < bank.soundboardIrL.length; i++) {
+      const l = bank.soundboardIrL[i]!;
+      const r = bank.soundboardIrR[i]!;
+      if (!Number.isFinite(l) || !Number.isFinite(r)) irNonFinite += 1;
+      irDiff += Math.abs(l - r);
+      irEnergy += l * l + r * r;
+    }
+    expect(irNonFinite).toBe(0);
+    expect(irDiff).toBeGreaterThan(0.1);
+    expect(irEnergy * 0.5).toBeCloseTo(1, 1);
   });
 });
 
