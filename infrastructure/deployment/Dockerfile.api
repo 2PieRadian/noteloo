@@ -1,0 +1,16 @@
+FROM node:22-alpine AS base
+RUN corepack enable || npm install -g pnpm
+WORKDIR /app
+COPY pnpm-workspace.yaml package.json tsconfig.base.json ./
+COPY packages/shared/package.json packages/shared/
+COPY infrastructure/database/package.json infrastructure/database/
+COPY infrastructure/storage/package.json infrastructure/storage/
+COPY apps/api/package.json apps/api/
+RUN pnpm install --filter @noteloo/api... --frozen-lockfile || pnpm install --filter @noteloo/api...
+COPY packages/shared packages/shared
+COPY infrastructure/database infrastructure/database
+COPY infrastructure/storage infrastructure/storage
+COPY apps/api apps/api
+RUN pnpm --filter @noteloo/shared build && pnpm --filter @noteloo/database build && pnpm --filter @noteloo/storage build && pnpm --filter @noteloo/api build
+EXPOSE 4000
+CMD ["node", "--import", "./apps/api/dist/instrument.js", "apps/api/dist/server.js"]

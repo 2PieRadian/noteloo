@@ -1,0 +1,323 @@
+import React, { useMemo } from 'react';
+import { computeMidiEnergyPeaks, PianoAudioEngine } from '@noteloo/audio-engine';
+import { useStudioStore } from '@noteloo/editor-core';
+import { buildMidiIndex } from '@noteloo/midi-engine';
+import {
+  Badge,
+  Button,
+  ScrollArea,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@noteloo/ui';
+import {
+  ChevronDown,
+  ChevronUp,
+  Diamond,
+  Pause,
+  Play,
+  Repeat,
+  Square,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { notifyToast } from '../../lib/toast.js';
+
+function formatTimecode(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  const ms = Math.floor((sec % 1) * 100);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
+}
+
+export function StudioTimeline({
+  audioEngine,
+  currentSecDisplay,
+  onSeek,
+}: {
+  audioEngine: PianoAudioEngine;
+  currentSecDisplay: number;
+  onSeek: (sec: number) => void;
+}): React.JSX.Element {
+  const project = useStudioStore((s) => s.project);
+  const isPlaying = useStudioStore((s) => s.isPlaying);
+  const bottomPanelOpen = useStudioStore((s) => s.bottomPanelOpen);
+  const timelineZoom = useStudioStore((s) => s.timelineZoom);
+  const setPlaying = useStudioStore((s) => s.setPlaying);
+  const setPlayheadSec = useStudioStore((s) => s.setPlayheadSec);
+  const togglePanel = useStudioStore((s) => s.togglePanel);
+  const setTimelineZoom = useStudioStore((s) => s.setTimelineZoom);
+  const setLoop = useStudioStore((s) => s.setLoop);
+  const updateAudio = useStudioStore((s) => s.updateAudio);
+  const addKeyframe = useStudioStore((s) => s.addKeyframe);
+  const removeKeyframe = useStudioStore((s) => s.removeKeyframe);
+
+  const energyPeaks = useMemo(
+    () => computeMidiEnergyPeaks(project?.midi ?? null, 120),
+    [project?.midi],
+  );
+
+  if (!project) return <div />;
+
+  const duration = Math.max(10, project.duration);
+  const playheadPct = Math.min(100, Math.max(0, (currentSecDisplay / duration) * 100));
+
+  const handleTogglePlay = async () => {
+    await audioEngine.ensureStarted(project.scene.audio);
+    if (isPlaying) {
+      const paused = audioEngine.pausePlayback();
+      setPlayheadSec(paused);
+      setPlaying(false);
+    } else {
+      const idx = buildMidiIndex(project.midi);
+      const startAt = currentSecDisplay >= duration ? 0 : currentSecDisplay;
+      audioEngine.startPlayback(idx.notes, startAt, project.scene.audio.playbackRate);
+      setPlaying(true);
+    }
+  };
+
+  const handleStop = () => {
+    audioEngine.pausePlayback();
+    onSeek(0);
+    setPlayheadSec(0);
+    setPlaying(false);
+  };
+
+  const handleRulerClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const sec = ratio * duration;
+    onSeek(sec);
+    setPlayheadSec(sec);
+  };
+
+  const handleAddCameraKeyframe = () => {
+    addKeyframe({
+      time: Number(currentSecDisplay.toFixed(2)),
+      property: 'camera.position',
+      value: [...project.scene.camera.position],
+      easing: 'ease-in-out',
+    });
+    notifyToast('Camera keyframe added', {
+      description: `Anchored at ${formatTimecode(currentSecDisplay)}`,
+      variant: 'success',
+    });
+  };
+
+  return (
+    <div className="flex flex-col border-t border-[#292933] bg-[#121216] noteloo-interactive">
+      {/* Timeline Transport Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#292933] px-3 py-1.5">
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            onClick={() => togglePanel('bottom')}
+            aria-label="Toggle timeline panel"
+          >
+            {bottomPanelOpen ? (
+              <ChevronDown className="h-4 w-4" />
+            ) : (
+              <ChevronUp className="h-4 w-4" />
+            )}
+          </Button>
+          <Button size="icon-sm" variant="ghost" onClick={handleStop} aria-label="Stop">
+            <Square className="h-3 w-3" />
+          </Button>
+          <Button
+            size="sm"
+            variant="default"
+            className="h-7 px-2.5 gap-1 text-xs"
+            onClick={() => void handleTogglePlay()}
+          >
+            {isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+            {isPlaying ? 'Pause' : 'Play'}
+          </Button>
+          <span className="ml-2 font-mono text-xs text-[#E4E4E7]">
+            {formatTimecode(currentSecDisplay)}
+          </span>
+          <span className="font-mono text-xs text-[#A1A1AA]">/ {formatTimecode(duration)}</span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant={project.loopEnabled ? 'cyan' : 'ghost'}
+            className="h-7 px-2 gap-1 text-[11px]"
+            onClick={() => setLoop(!project.loopEnabled)}
+          >
+            <Repeat className="h-3 w-3" />
+            Loop
+          </Button>
+
+          <Select
+            value={String(project.scene.audio.playbackRate)}
+            onValueChange={(v) => {
+              const rate = Number(v);
+              updateAudio({ playbackRate: rate });
+              audioEngine.setPlaybackRate(rate);
+            }}
+          >
+            <SelectTrigger className="h-7 w-20 text-[11px] font-mono">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0.5">0.5x</SelectItem>
+              <SelectItem value="0.75">0.75x</SelectItem>
+              <SelectItem value="1">1.0x</SelectItem>
+              <SelectItem value="1.25">1.25x</SelectItem>
+              <SelectItem value="1.5">1.5x</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-7 gap-1 text-[11px]"
+            onClick={handleAddCameraKeyframe}
+          >
+            <Diamond className="h-3 w-3 text-[#22D3EE]" />
+            Keyframe Camera
+          </Button>
+
+          <div className="flex items-center gap-1 border-l border-[#292933] pl-2">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setTimelineZoom(timelineZoom - 0.25)}
+              aria-label="Zoom out timeline"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </Button>
+            <span className="font-mono text-[10px] text-[#A1A1AA]">
+              {Math.round(timelineZoom * 100)}%
+            </span>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setTimelineZoom(timelineZoom + 0.25)}
+              aria-label="Zoom in timeline"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {/* Expandable Multi-Track Timeline */}
+      {bottomPanelOpen && (
+        <ScrollArea className="h-48">
+          <div
+            className="relative min-w-full"
+            style={{ width: `${Math.max(100, timelineZoom * 100)}%` }}
+          >
+            {/* Time Ruler + Scrubber */}
+            <div
+              onClick={handleRulerClick}
+              className="relative flex h-7 cursor-pointer items-center border-b border-[#292933] bg-[#09090B] px-36"
+            >
+              <div className="relative h-full flex-1">
+                {[0, 0.25, 0.5, 0.75, 1].map((mark) => (
+                  <span
+                    key={mark}
+                    className="absolute top-1.5 -translate-x-1/2 font-mono text-[10px] text-[#A1A1AA]"
+                    style={{ left: `${mark * 100}%` }}
+                  >
+                    {formatTimecode(duration * mark)}
+                  </span>
+                ))}
+                {/* Keyframe Diamonds */}
+                {project.keyframes.map((kf) => (
+                  <button
+                    key={kf.id}
+                    type="button"
+                    title={`${kf.property} @ ${kf.time}s (click to remove)`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeKeyframe(kf.id);
+                    }}
+                    className="absolute bottom-0.5 -translate-x-1/2 text-[#22D3EE] hover:text-[#EF4444]"
+                    style={{ left: `${(kf.time / duration) * 100}%` }}
+                  >
+                    <Diamond className="h-3 w-3 fill-current" />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* MIDI Energy Waveform Strip */}
+            <div className="flex h-8 items-center border-b border-[#292933] bg-[#0F0F14]">
+              <div className="w-36 shrink-0 border-r border-[#292933] px-3 text-[11px] font-medium text-[#A1A1AA]">
+                Audio Energy
+              </div>
+              <div
+                onClick={handleRulerClick}
+                className="relative flex h-full flex-1 cursor-pointer items-end gap-px px-1 py-1"
+              >
+                {energyPeaks.map((amp, i) => (
+                  <div
+                    key={i}
+                    className="flex-1 rounded-t-sm bg-[#8B5CF6]/65"
+                    style={{ height: `${Math.round(amp * 100)}%` }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* Timeline Lanes */}
+            {project.timelineTracks.map((track) => (
+              <div
+                key={track.id}
+                className="flex h-9 items-center border-b border-[#292933]/70 bg-[#121216]"
+              >
+                <div className="flex w-36 shrink-0 items-center justify-between border-r border-[#292933] px-3">
+                  <span className="truncate text-[11px] font-medium text-[#E4E4E7]">
+                    {track.name}
+                  </span>
+                  <Badge variant="secondary" className="px-1 py-0 text-[9px] uppercase">
+                    {track.kind}
+                  </Badge>
+                </div>
+                <div className="relative h-full flex-1 bg-[#09090B]/40">
+                  {track.clips.map((clip) => {
+                    const leftPct = Math.min(100, (clip.startTime / duration) * 100);
+                    const widthPct = Math.max(
+                      2,
+                      Math.min(100 - leftPct, ((clip.endTime - clip.startTime) / duration) * 100),
+                    );
+                    return (
+                      <div
+                        key={clip.id}
+                        className="absolute bottom-1.5 top-1.5 flex items-center overflow-hidden rounded-md border px-2 text-[10px] font-medium text-[#E4E4E7]"
+                        style={{
+                          left: `${leftPct}%`,
+                          width: `${widthPct}%`,
+                          borderColor: clip.color,
+                          backgroundColor: `${clip.color}28`,
+                        }}
+                      >
+                        <span className="truncate">{clip.label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+
+            {/* Playhead Needle */}
+            <div
+              className="pointer-events-none absolute bottom-0 top-0 left-36 right-0"
+            >
+              <div
+                className="absolute bottom-0 top-0 w-0.5 bg-[#22D3EE] shadow-[0_0_8px_#22D3EE]"
+                style={{ left: `${playheadPct}%` }}
+              />
+            </div>
+          </div>
+        </ScrollArea>
+      )}
+    </div>
+  );
+}

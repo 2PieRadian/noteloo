@@ -1,0 +1,453 @@
+import React, { useEffect, useRef, useState } from 'react';
+import gsap from 'gsap';
+import { PianoAudioEngine } from '@noteloo/audio-engine';
+import { evaluateKeyframesAtTime, useStudioStore } from '@noteloo/editor-core';
+import { buildMidiIndex } from '@noteloo/midi-engine';
+import type { CameraPresetId, QualityLevel } from '@noteloo/shared';
+import {
+  CAMERA_PRESETS,
+  NotelooSceneRenderer,
+  detectGraphicsCapabilities,
+  type GraphicsCapabilities,
+} from '@noteloo/visual-engine';
+import {
+  Badge,
+  Button,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@noteloo/ui';
+import { Camera, Maximize2, Minimize2, Pause, Play, RotateCcw, AlertTriangle } from 'lucide-react';
+
+export interface StudioViewport3DProps {
+  audioEngine: PianoAudioEngine;
+  liveKeyVelocitiesRef?: React.MutableRefObject<Float32Array>;
+  onTimeUiTick?: (sec: number) => void;
+  seekRequestRef?: React.MutableRefObject<((sec: number) => void) | null>;
+}
+
+export function StudioViewport3D({
+  audioEngine,
+  liveKeyVelocitiesRef,
+  onTimeUiTick,
+  seekRequestRef,
+}: StudioViewport3DProps): React.JSX.Element {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rendererRef = useRef<NotelooSceneRenderer | null>(null);
+
+  const project = useStudioStore((s) => s.project);
+  const isPlaying = useStudioStore((s) => s.isPlaying);
+  const quality = useStudioStore((s) => s.quality);
+  const setPlaying = useStudioStore((s) => s.setPlaying);
+  const setPlayheadSec = useStudioStore((s) => s.setPlayheadSec);
+  const setQuality = useStudioStore((s) => s.setQuality);
+  const updateCamera = useStudioStore((s) => s.updateCamera);
+  const updatePiano = useStudioStore((s) => s.updatePiano);
+  const setSelection = useStudioStore((s) => s.setSelection);
+
+  const [contextLost, setContextLost] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [caps, setCaps] = useState<GraphicsCapabilities | null>(null);
+  const [fpsDisplay, setFpsDisplay] = useState(60);
+
+  // Mutable refs for zero-overhead 60fps loop
+  const songTimeRef = useRef(0);
+  const isPlayingRef = useRef(isPlaying);
+  const projectRef = useRef(project);
+  isPlayingRef.current = isPlaying;
+  projectRef.current = project;
+
+  useEffect(() => {
+    void detectGraphicsCapabilities().then(setCaps);
+  }, []);
+
+  // Expose imperative seek handler for timeline scrubbing
+  useEffect(() => {
+    if (!seekRequestRef) return;
+    seekRequestRef.current = (sec: number) => {
+      songTimeRef.current = sec;
+      const p = projectRef.current;
+      if (p) {
+        const index = buildMidiIndex(p.midi);
+        audioEngine.seek(sec, index.notes);
+      }
+      rendererRef.current?.resetEffects();
+    };
+    return () => {
+      seekRequestRef.current = null;
+    };
+  }, [audioEngine, seekRequestRef]);
+
+  // Mount Three.js NotelooSceneRenderer once
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    const initialProj = projectRef.current;
+    if (!canvas || !container || !initialProj) return;
+
+    let renderer: NotelooSceneRenderer | null = null;
+    try {
+      renderer = new NotelooSceneRenderer(canvas, initialProj.scene, {
+        interactive: true,
+        onContextLost: () => setContextLost(true),
+        onContextRestored: () => setContextLost(false),
+      });
+      renderer.setQuality(quality);
+      renderer.setMidi(initialProj.midi);
+      rendererRef.current = renderer;
+    } catch {
+      setContextLost(true);
+      return;
+    }
+
+    const resizeObserver = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && renderer) {
+        renderer.resize(rect.width, rect.height);
+      }
+    });
+    resizeObserver.observe(container);
+
+    let rafId = 0;
+    let lastNow = performance.now();
+    let uiTickAccum = 0;
+    let fpsAccum = 0;
+    let frameCount = 0;
+
+    const tick = (now: number) => {
+      rafId = requestAnimationFrame(tick);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+      lastNow = now;
+
+      const proj = projectRef.current;
+      if (!proj || !renderer) return;
+
+      if (isPlayingRef.current) {
+        audioEngine.pumpLookahead();
+        let nextTime = audioEngine.getCurrentSongTime();
+
+        if (proj.loopEnabled && proj.loopEnd > proj.loopStart && nextTime >= proj.loopEnd) {
+          nextTime = proj.loopStart;
+          const idx = buildMidiIndex(proj.midi);
+          audioEngine.seek(nextTime, idx.notes);
+        } else if (nextTime >= proj.duration) {
+          audioEngine.pausePlayback();
+          nextTime = proj.duration;
+          useStudioStore.getState().setPlaying(false);
+        }
+        songTimeRef.current = nextTime;
+      }
+
+      if (proj.keyframes.length > 0) {
+        const resolved = evaluateKeyframesAtTime(
+          proj.scene,
+          proj.keyframes,
+          songTimeRef.current,
+        );
+        renderer.applySceneConfig(resolved);
+      }
+
+      renderer.updateAndRender(
+        songTimeRef.current,
+        dt,
+        liveKeyVelocitiesRef?.current,
+      );
+
+      uiTickAccum += dt;
+      fpsAccum += dt;
+      frameCount += 1;
+
+      if (uiTickAccum >= 0.08) {
+        uiTickAccum = 0;
+        onTimeUiTick?.(songTimeRef.current);
+      }
+      if (fpsAccum >= 0.75) {
+        setFpsDisplay(Math.round(frameCount / fpsAccum));
+        fpsAccum = 0;
+        frameCount = 0;
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
+      renderer?.dispose();
+      rendererRef.current = null;
+    };
+  }, [project?.id]);
+
+  // Sync scene config changes without recreating WebGL context
+  useEffect(() => {
+    if (!project || !rendererRef.current) return;
+    rendererRef.current.applySceneConfig(project.scene);
+  }, [project?.scene]);
+
+  useEffect(() => {
+    if (!project || !rendererRef.current) return;
+    rendererRef.current.setMidi(project.midi);
+  }, [project?.midi]);
+
+  useEffect(() => {
+    rendererRef.current?.setQuality(quality);
+  }, [quality]);
+
+  // Sync playhead when user drags timeline while paused
+  const storePlayhead = useStudioStore((s) => s.playheadSec);
+  useEffect(() => {
+    if (!isPlaying) {
+      songTimeRef.current = storePlayhead;
+    }
+  }, [storePlayhead, isPlaying]);
+
+  const handleTogglePlay = async () => {
+    if (!project) return;
+    await audioEngine.ensureStarted(project.scene.audio);
+    if (isPlaying) {
+      const pausedAt = audioEngine.pausePlayback();
+      songTimeRef.current = pausedAt;
+      setPlayheadSec(pausedAt);
+      setPlaying(false);
+    } else {
+      const idx = buildMidiIndex(project.midi);
+      const startAt = songTimeRef.current >= project.duration ? 0 : songTimeRef.current;
+      songTimeRef.current = startAt;
+      audioEngine.startPlayback(idx.notes, startAt, project.scene.audio.playbackRate);
+      setPlaying(true);
+    }
+  };
+
+  const handleResetPlayhead = () => {
+    if (!project) return;
+    audioEngine.pausePlayback();
+    songTimeRef.current = 0;
+    const idx = buildMidiIndex(project.midi);
+    audioEngine.seek(0, idx.notes);
+    rendererRef.current?.resetEffects();
+    setPlayheadSec(0);
+    setPlaying(false);
+  };
+
+  const handleCameraPreset = (presetId: CameraPresetId) => {
+    const targetPreset = CAMERA_PRESETS[presetId];
+    const r = rendererRef.current;
+    if (r && project) {
+      const camPos = {
+        x: project.scene.camera.position[0],
+        y: project.scene.camera.position[1],
+        z: project.scene.camera.position[2],
+      };
+      gsap.to(camPos, {
+        x: targetPreset.position[0],
+        y: targetPreset.position[1],
+        z: targetPreset.position[2],
+        duration: 0.65,
+        ease: 'power2.out',
+        onUpdate: () => {
+          r.perspectiveCamera.position.set(camPos.x, camPos.y, camPos.z);
+          r.perspectiveCamera.lookAt(...targetPreset.target);
+        },
+        onComplete: () => {
+          updateCamera({
+            preset: presetId,
+            position: targetPreset.position,
+            target: targetPreset.target,
+            fov: targetPreset.fov,
+          });
+        },
+      });
+    } else {
+      updateCamera({
+        preset: presetId,
+        position: targetPreset.position,
+        target: targetPreset.target,
+        fov: targetPreset.fov,
+      });
+    }
+  };
+
+  const toggleFullscreen = async () => {
+    const el = containerRef.current;
+    if (!el) return;
+    if (!document.fullscreenElement) {
+      await el.requestFullscreen().catch(() => null);
+      setIsFullscreen(true);
+    } else {
+      await document.exitFullscreen().catch(() => null);
+      setIsFullscreen(false);
+    }
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative flex h-full w-full flex-col overflow-hidden bg-[#09090B] noteloo-interactive"
+    >
+      <canvas ref={canvasRef} className="h-full w-full block outline-none" />
+
+      {contextLost && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#09090B]/95 p-6 text-center">
+          <AlertTriangle className="mb-3 h-8 w-8 text-[#F59E0B]" />
+          <p className="font-display text-base font-semibold text-[#E4E4E7]">
+            3D WebGL Context Interrupted
+          </p>
+          <p className="mt-1 max-w-md text-xs text-[#A1A1AA]">
+            Your browser temporarily released GPU resources. Lower viewport quality or reload the
+            studio viewport.
+          </p>
+        </div>
+      )}
+
+      {/* Top Overlay: Camera & Quality HUD */}
+      <div className="pointer-events-none absolute left-3 right-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-[#292933] bg-[#121216]/85 px-2.5 py-1.5 backdrop-blur-md">
+          <Camera className="h-3.5 w-3.5 text-[#22D3EE]" />
+          <div className="flex items-center rounded-md border border-[#292933] bg-[#09090B] p-0.5">
+            <Button
+              size="sm"
+              variant={project?.scene.camera.projection !== '2d' ? 'default' : 'ghost'}
+              className="h-6 px-2 text-[11px]"
+              onClick={() => {
+                if (project?.scene.camera.projection === '2d') {
+                  updateCamera({ projection: 'perspective' });
+                }
+              }}
+            >
+              3D
+            </Button>
+            <Button
+              size="sm"
+              variant={
+                project?.scene.camera.projection === '2d' &&
+                (project.scene.piano.keyCount2D ?? 88) === 88
+                  ? 'default'
+                  : 'ghost'
+              }
+              className="h-6 px-2 text-[11px]"
+              onClick={() => {
+                updateCamera({ projection: '2d' });
+                updatePiano({ keyCount2D: 88 });
+              }}
+            >
+              2D 88
+            </Button>
+            <Button
+              size="sm"
+              variant={
+                project?.scene.camera.projection === '2d' &&
+                project.scene.piano.keyCount2D === 61
+                  ? 'default'
+                  : 'ghost'
+              }
+              className="h-6 px-2 text-[11px]"
+              onClick={() => {
+                updateCamera({ projection: '2d' });
+                updatePiano({ keyCount2D: 61 });
+              }}
+            >
+              2D 61
+            </Button>
+          </div>
+
+          {project?.scene.camera.projection !== '2d' && (
+            <>
+              <Select
+                value={project?.scene.camera.preset ?? 'hero-angled'}
+                onValueChange={(v) => handleCameraPreset(v as CameraPresetId)}
+              >
+                <SelectTrigger className="h-7 w-36 border-0 bg-transparent px-1 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="hero-angled">Hero Angled</SelectItem>
+                  <SelectItem value="top-down">Top-Down Overhead</SelectItem>
+                  <SelectItem value="cinematic-low">Cinematic Low</SelectItem>
+                  <SelectItem value="player-pov">Player POV</SelectItem>
+                  <SelectItem value="side-sweep">Side Sweep</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-[11px]"
+                onClick={() => setSelection({ kind: 'camera' })}
+              >
+                {project?.scene.camera.projection === 'orthographic' ? 'Ortho' : 'Persp'}
+              </Button>
+            </>
+          )}
+        </div>
+
+        <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-[#292933] bg-[#121216]/85 px-2.5 py-1.5 backdrop-blur-md">
+          <Badge variant="secondary" className="font-mono text-[10px]">
+            {fpsDisplay} FPS
+          </Badge>
+          {caps?.webgpu && (
+            <Badge variant="cyan" className="text-[10px]">
+              WebGPU Ready
+            </Badge>
+          )}
+          <Select value={quality} onValueChange={(v) => setQuality(v as QualityLevel)}>
+            <SelectTrigger className="h-7 w-24 border-0 bg-transparent px-1 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="low">Low</SelectItem>
+              <SelectItem value="medium">Medium</SelectItem>
+              <SelectItem value="high">High</SelectItem>
+              <SelectItem value="ultra">Ultra</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            onClick={toggleFullscreen}
+            aria-label="Toggle fullscreen viewport"
+          >
+            {isFullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </Button>
+        </div>
+      </div>
+
+      {/* Bottom Floating Quick Transport */}
+      <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2">
+        <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-[#292933] bg-[#121216]/90 px-3 py-1.5 shadow-xl backdrop-blur-md">
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            onClick={handleResetPlayhead}
+            aria-label="Stop and rewind"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void handleTogglePlay()}
+            className="h-7 rounded-full px-3.5 gap-1.5 text-xs"
+          >
+            {isPlaying ? (
+              <>
+                <Pause className="h-3.5 w-3.5" />
+                Pause
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5" />
+                Play
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}

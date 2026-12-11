@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@noteloo/shared": ["./packages/shared/src/index.ts"],
+      "@noteloo/midi-engine": ["./packages/midi-engine/src/index.ts"],
+      "@noteloo/audio-engine": ["./packages/audio-engine/src/index.ts"],
+      "@noteloo/effects-engine": ["./packages/effects-engine/src/index.ts"],
+      "@noteloo/visual-engine": ["./packages/visual-engine/src/index.ts"],
+      "@noteloo/editor-core": ["./packages/editor-core/src/index.ts"],
+      "@noteloo/render-engine": ["./packages/render-engine/src/index.ts"],
+      "@noteloo/ui": ["./packages/ui/src/index.ts"],
+      "@noteloo/database": ["./infrastructure/database/src/index.ts"],
+      "@noteloo/storage": ["./infrastructure/storage/src/index.ts"]
+    }
+  },
+  "include": ["tests/**/*.ts", "vitest.config.ts", "playwright.config.ts"]
+}

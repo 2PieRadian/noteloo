@@ -1,0 +1,12 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+  - 'infrastructure/*'
+allowBuilds:
+  '@clerk/shared': true
+  esbuild: true
+minimumReleaseAgeExclude:
+  - mediabunny@1.66.7
+onlyBuiltDependencies:
+  - '@clerk/shared'
+  - esbuild

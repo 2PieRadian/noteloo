@@ -1,0 +1,691 @@
+import { createEffectInstance } from '@noteloo/effects-engine';
+import {
+  DEFAULT_EXPORT_SETTINGS,
+  DEFAULT_SCENE_CONFIG,
+  repairMidiTextEncoding,
+  type AudioEngineConfig,
+  type CameraConfig,
+  type EffectId,
+  type EffectParams,
+  type EnvironmentConfig,
+  type ExportSettings,
+  type FallingNotesConfig,
+  type HandAssignment,
+  type Keyframe,
+  type LightingConfig,
+  type ParsedMidi,
+  type PianoConfig,
+  type ProjectDocument,
+  type QualityLevel,
+  type StudioSceneConfig,
+  type StudioSelection,
+  type TimelineClip,
+} from '@noteloo/shared';
+import { create } from 'zustand';
+import { buildTimelineTracksForProject } from './timeline.js';
+
+interface HistorySnapshot {
+  scene: StudioSceneConfig;
+  keyframes: Keyframe[];
+  title: string;
+}
+
+export type SaveStatus = 'saved' | 'unsaved' | 'saving' | 'error';
+
+export interface StudioStoreState {
+  project: ProjectDocument | null;
+  saveStatus: SaveStatus;
+  lastSavedAt: string | null;
+
+  // Transport (note: high-frequency frame time lives in mutableClock; playheadSec is synced cleanly for UI)
+  isPlaying: boolean;
+  playheadSec: number;
+  quality: QualityLevel;
+  selection: StudioSelection;
+
+  // Layout panels
+  leftPanelOpen: boolean;
+  rightPanelOpen: boolean;
+  bottomPanelOpen: boolean;
+  timelineZoom: number;
+
+  // Undo / Redo
+  past: HistorySnapshot[];
+  future: HistorySnapshot[];
+
+  // Actions
+  loadProject: (project: ProjectDocument) => void;
+  setSaveStatus: (status: SaveStatus, savedAt?: string) => void;
+  setTitle: (title: string) => void;
+  setMidi: (midi: ParsedMidi) => void;
+  setPlaying: (playing: boolean) => void;
+  setPlayheadSec: (sec: number) => void;
+  setQuality: (q: QualityLevel) => void;
+  setSelection: (sel: StudioSelection) => void;
+  togglePanel: (panel: 'left' | 'right' | 'bottom') => void;
+  setTimelineZoom: (zoom: number) => void;
+
+  // Scene mutations (all push undo snapshot)
+  applyFullScene: (scene: StudioSceneConfig) => void;
+  updatePiano: (patch: Partial<PianoConfig>) => void;
+  updateNotes: (patch: Partial<FallingNotesConfig>) => void;
+  updateCamera: (patch: Partial<CameraConfig>) => void;
+  updateLighting: (patch: Partial<LightingConfig>) => void;
+  updateEnvironment: (patch: Partial<EnvironmentConfig>) => void;
+  updateAudio: (patch: Partial<AudioEngineConfig>) => void;
+
+  // Effects
+  addEffect: (effectId: EffectId) => void;
+  toggleEffect: (instanceId: string) => void;
+  removeEffect: (instanceId: string) => void;
+  updateEffectParams: (instanceId: string, patch: Partial<EffectParams>) => void;
+
+  // MIDI tracks
+  toggleTrackMute: (trackIndex: number) => void;
+  toggleTrackSolo: (trackIndex: number) => void;
+  toggleTrackVisible: (trackIndex: number) => void;
+  setTrackColor: (trackIndex: number, color: string) => void;
+  setTrackHand: (trackIndex: number, hand: HandAssignment) => void;
+
+  // Loop & Keyframes & Export
+  setLoop: (enabled: boolean, start?: number, end?: number) => void;
+  addKeyframe: (kf: Omit<Keyframe, 'id'>) => void;
+  removeKeyframe: (id: string) => void;
+  updateClipRange: (trackId: string, clipId: string, startTime: number, endTime: number) => void;
+  updateExportSettings: (patch: Partial<ExportSettings>) => void;
+
+  undo: () => void;
+  redo: () => void;
+}
+
+const MAX_HISTORY = 40;
+
+const LEGACY_DEFAULT_EFFECT_IDS = new Set([
+  'fx-neon-trails',
+  'fx-aurora-particles',
+  'fx-musical-light-pulses',
+]);
+
+function pushHistory(state: StudioStoreState): { past: HistorySnapshot[]; future: HistorySnapshot[] } {
+  if (!state.project) return { past: state.past, future: [] };
+  const snap: HistorySnapshot = {
+    scene: structuredClone(state.project.scene),
+    keyframes: structuredClone(state.project.keyframes),
+    title: state.project.title,
+  };
+  const nextPast = [...state.past, snap].slice(-MAX_HISTORY);
+  return { past: nextPast, future: [] };
+}
+
+export const useStudioStore = create<StudioStoreState>((set, get) => ({
+  project: null,
+  saveStatus: 'saved',
+  lastSavedAt: null,
+  isPlaying: false,
+  playheadSec: 0,
+  quality: 'high',
+  selection: { kind: 'piano' },
+  leftPanelOpen: true,
+  rightPanelOpen: true,
+  bottomPanelOpen: true,
+  timelineZoom: 1,
+  past: [],
+  future: [],
+
+  loadProject: (project) => {
+    const cleanedEffects = project.scene.effects.filter(
+      (fx) => !LEGACY_DEFAULT_EFFECT_IDS.has(fx.id),
+    );
+    const normalizedScene: StudioSceneConfig = {
+      ...project.scene,
+      notes: {
+        ...DEFAULT_SCENE_CONFIG.notes,
+        ...project.scene.notes,
+        trailLength: 0,
+      },
+      effects: cleanedEffects,
+    };
+    const normalizedMidi: ParsedMidi | null = project.midi
+      ? {
+          ...project.midi,
+          name: repairMidiTextEncoding(project.midi.name),
+          tracks: project.midi.tracks.map((tr) => ({
+            ...tr,
+            name: repairMidiTextEncoding(tr.name),
+            instrument: repairMidiTextEncoding(tr.instrument),
+          })),
+        }
+      : null;
+    const rawTracks =
+      project.timelineTracks.length > 0
+        ? project.timelineTracks
+        : buildTimelineTracksForProject(normalizedMidi, normalizedScene, project.duration);
+    const timelineTracks = rawTracks.map((tr) => {
+      const cleanedTrack = {
+        ...tr,
+        name: repairMidiTextEncoding(tr.name),
+        clips: tr.clips.map((c) => ({
+          ...c,
+          label: repairMidiTextEncoding(c.label),
+        })),
+      };
+      return cleanedTrack.kind === 'effect'
+        ? {
+            ...cleanedTrack,
+            clips: cleanedTrack.clips.filter(
+              (c) =>
+                !LEGACY_DEFAULT_EFFECT_IDS.has(
+                  String((c.payload as { effectInstanceId?: string } | undefined)?.effectInstanceId ?? ''),
+                ),
+            ),
+          }
+        : cleanedTrack;
+    });
+    set({
+      project: { ...project, midi: normalizedMidi, scene: normalizedScene, timelineTracks },
+      saveStatus: 'saved',
+      lastSavedAt: project.updatedAt,
+      isPlaying: false,
+      playheadSec: 0,
+      past: [],
+      future: [],
+    });
+  },
+
+  setSaveStatus: (saveStatus, savedAt) =>
+    set((s) => ({
+      saveStatus,
+      lastSavedAt: savedAt ?? s.lastSavedAt,
+    })),
+
+  setTitle: (title) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: { ...s.project, title },
+      };
+    }),
+
+  setMidi: (midi) =>
+    set((s) => {
+      if (!s.project) return s;
+      const duration = Math.max(5, Math.ceil(midi.duration + 2));
+      const timelineTracks = buildTimelineTracksForProject(midi, s.project.scene, duration);
+      return {
+        saveStatus: 'unsaved',
+        playheadSec: 0,
+        isPlaying: false,
+        project: {
+          ...s.project,
+          midi,
+          duration,
+          timelineTracks,
+          loopEnd: Math.min(duration, Math.max(8, duration)),
+          exportSettings: {
+            ...s.project.exportSettings,
+            startTime: 0,
+            endTime: duration,
+          },
+        },
+      };
+    }),
+
+  setPlaying: (isPlaying) => set({ isPlaying }),
+  setPlayheadSec: (playheadSec) => set({ playheadSec: Math.max(0, playheadSec) }),
+  setQuality: (quality) => set({ quality }),
+  setSelection: (selection) => set({ selection }),
+
+  togglePanel: (panel) =>
+    set((s) => ({
+      leftPanelOpen: panel === 'left' ? !s.leftPanelOpen : s.leftPanelOpen,
+      rightPanelOpen: panel === 'right' ? !s.rightPanelOpen : s.rightPanelOpen,
+      bottomPanelOpen: panel === 'bottom' ? !s.bottomPanelOpen : s.bottomPanelOpen,
+    })),
+
+  setTimelineZoom: (timelineZoom) =>
+    set({ timelineZoom: Math.min(4, Math.max(0.4, timelineZoom)) }),
+
+  applyFullScene: (scene) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      const timelineTracks = buildTimelineTracksForProject(
+        s.project.midi,
+        scene,
+        s.project.duration,
+      );
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: { ...s.project, scene: structuredClone(scene), timelineTracks },
+      };
+    }),
+
+  updatePiano: (patch) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          scene: {
+            ...s.project.scene,
+            piano: { ...s.project.scene.piano, ...patch },
+          },
+        },
+      };
+    }),
+
+  updateNotes: (patch) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          scene: {
+            ...s.project.scene,
+            notes: { ...s.project.scene.notes, ...patch },
+          },
+        },
+      };
+    }),
+
+  updateCamera: (patch) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          scene: {
+            ...s.project.scene,
+            camera: { ...s.project.scene.camera, ...patch },
+          },
+        },
+      };
+    }),
+
+  updateLighting: (patch) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          scene: {
+            ...s.project.scene,
+            lighting: { ...s.project.scene.lighting, ...patch },
+          },
+        },
+      };
+    }),
+
+  updateEnvironment: (patch) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          scene: {
+            ...s.project.scene,
+            environment: { ...s.project.scene.environment, ...patch },
+          },
+        },
+      };
+    }),
+
+  updateAudio: (patch) =>
+    set((s) => {
+      if (!s.project) return s;
+      return {
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          scene: {
+            ...s.project.scene,
+            audio: { ...s.project.scene.audio, ...patch },
+          },
+        },
+      };
+    }),
+
+  addEffect: (effectId) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      const nextFx = createEffectInstance(effectId);
+      const nextEffects = [...s.project.scene.effects, nextFx];
+      const nextScene = { ...s.project.scene, effects: nextEffects };
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        selection: { kind: 'effect', id: nextFx.id },
+        project: {
+          ...s.project,
+          scene: nextScene,
+          timelineTracks: buildTimelineTracksForProject(
+            s.project.midi,
+            nextScene,
+            s.project.duration,
+          ),
+        },
+      };
+    }),
+
+  toggleEffect: (instanceId) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          scene: {
+            ...s.project.scene,
+            effects: s.project.scene.effects.map((fx) =>
+              fx.id === instanceId ? { ...fx, enabled: !fx.enabled } : fx,
+            ),
+          },
+        },
+      };
+    }),
+
+  removeEffect: (instanceId) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      const nextEffects = s.project.scene.effects.filter((fx) => fx.id !== instanceId);
+      const nextScene = { ...s.project.scene, effects: nextEffects };
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        selection: { kind: 'piano' },
+        project: {
+          ...s.project,
+          scene: nextScene,
+          timelineTracks: buildTimelineTracksForProject(
+            s.project.midi,
+            nextScene,
+            s.project.duration,
+          ),
+        },
+      };
+    }),
+
+  updateEffectParams: (instanceId, patch) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          scene: {
+            ...s.project.scene,
+            effects: s.project.scene.effects.map((fx) =>
+              fx.id === instanceId ? { ...fx, params: { ...fx.params, ...patch } } : fx,
+            ),
+          },
+        },
+      };
+    }),
+
+  toggleTrackMute: (trackIndex) =>
+    set((s) => {
+      if (!s.project?.midi) return s;
+      return {
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          midi: {
+            ...s.project.midi,
+            tracks: s.project.midi.tracks.map((t) =>
+              t.index === trackIndex ? { ...t, muted: !t.muted } : t,
+            ),
+          },
+        },
+      };
+    }),
+
+  toggleTrackSolo: (trackIndex) =>
+    set((s) => {
+      if (!s.project?.midi) return s;
+      return {
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          midi: {
+            ...s.project.midi,
+            tracks: s.project.midi.tracks.map((t) =>
+              t.index === trackIndex ? { ...t, solo: !t.solo } : t,
+            ),
+          },
+        },
+      };
+    }),
+
+  toggleTrackVisible: (trackIndex) =>
+    set((s) => {
+      if (!s.project?.midi) return s;
+      return {
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          midi: {
+            ...s.project.midi,
+            tracks: s.project.midi.tracks.map((t) =>
+              t.index === trackIndex ? { ...t, visible: !t.visible } : t,
+            ),
+          },
+        },
+      };
+    }),
+
+  setTrackColor: (trackIndex, color) =>
+    set((s) => {
+      if (!s.project?.midi) return s;
+      return {
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          midi: {
+            ...s.project.midi,
+            tracks: s.project.midi.tracks.map((t) =>
+              t.index === trackIndex ? { ...t, color } : t,
+            ),
+          },
+        },
+      };
+    }),
+
+  setTrackHand: (trackIndex, hand) =>
+    set((s) => {
+      if (!s.project?.midi) return s;
+      return {
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          midi: {
+            ...s.project.midi,
+            tracks: s.project.midi.tracks.map((t) =>
+              t.index === trackIndex
+                ? {
+                    ...t,
+                    hand,
+                    notes: t.notes.map((n) => ({
+                      ...n,
+                      hand: hand === 'both' ? (n.midi < 60 ? 'left' : 'right') : hand,
+                    })),
+                  }
+                : t,
+            ),
+          },
+        },
+      };
+    }),
+
+  setLoop: (enabled, start, end) =>
+    set((s) => {
+      if (!s.project) return s;
+      return {
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          loopEnabled: enabled,
+          loopStart: start ?? s.project.loopStart,
+          loopEnd: end ?? s.project.loopEnd,
+        },
+      };
+    }),
+
+  addKeyframe: (kf) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      const nextKf: Keyframe = {
+        ...kf,
+        id: `kf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          keyframes: [...s.project.keyframes, nextKf].sort((a, b) => a.time - b.time),
+        },
+      };
+    }),
+
+  removeKeyframe: (id) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          keyframes: s.project.keyframes.filter((k) => k.id !== id),
+        },
+      };
+    }),
+
+  updateClipRange: (trackId, clipId, startTime, endTime) =>
+    set((s) => {
+      if (!s.project) return s;
+      return {
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          timelineTracks: s.project.timelineTracks.map((tr) =>
+            tr.id !== trackId
+              ? tr
+              : {
+                  ...tr,
+                  clips: tr.clips.map((c: TimelineClip) =>
+                    c.id === clipId
+                      ? { ...c, startTime: Math.max(0, startTime), endTime: Math.max(startTime + 0.5, endTime) }
+                      : c,
+                  ),
+                },
+          ),
+        },
+      };
+    }),
+
+  updateExportSettings: (patch) =>
+    set((s) => {
+      if (!s.project) return s;
+      return {
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          exportSettings: { ...s.project.exportSettings, ...patch },
+        },
+      };
+    }),
+
+  undo: () => {
+    const s = get();
+    if (!s.project || s.past.length === 0) return;
+    const prev = s.past[s.past.length - 1]!;
+    const currentSnap: HistorySnapshot = {
+      scene: structuredClone(s.project.scene),
+      keyframes: structuredClone(s.project.keyframes),
+      title: s.project.title,
+    };
+    set({
+      past: s.past.slice(0, -1),
+      future: [currentSnap, ...s.future],
+      saveStatus: 'unsaved',
+      project: {
+        ...s.project,
+        title: prev.title,
+        scene: prev.scene,
+        keyframes: prev.keyframes,
+      },
+    });
+  },
+
+  redo: () => {
+    const s = get();
+    if (!s.project || s.future.length === 0) return;
+    const next = s.future[0]!;
+    const currentSnap: HistorySnapshot = {
+      scene: structuredClone(s.project.scene),
+      keyframes: structuredClone(s.project.keyframes),
+      title: s.project.title,
+    };
+    set({
+      past: [...s.past, currentSnap],
+      future: s.future.slice(1),
+      saveStatus: 'unsaved',
+      project: {
+        ...s.project,
+        title: next.title,
+        scene: next.scene,
+        keyframes: next.keyframes,
+      },
+    });
+  },
+}));
+
+export function createBlankLocalProject(userId = 'local-user'): ProjectDocument {
+  const now = new Date().toISOString();
+  const scene = structuredClone(DEFAULT_SCENE_CONFIG);
+  return {
+    id: `local-${Date.now()}`,
+    userId,
+    title: 'Untitled Piano Studio',
+    description: '',
+    thumbnailGradient: 'from-violet-600/30 via-cyan-500/20 to-zinc-950',
+    duration: 30,
+    midi: null,
+    scene,
+    timelineTracks: buildTimelineTracksForProject(null, scene, 30),
+    keyframes: [],
+    loopEnabled: false,
+    loopStart: 0,
+    loopEnd: 16,
+    exportSettings: { ...DEFAULT_EXPORT_SETTINGS },
+    createdAt: now,
+    updatedAt: now,
+  };
+}

@@ -1,0 +1,73 @@
+:root {
+  --background: 240 10% 3.9%;
+  --foreground: 240 5% 90.4%;
+  --card: 240 10% 7.8%;
+  --card-foreground: 240 5% 90.4%;
+  --popover: 240 11% 12.2%;
+  --popover-foreground: 240 5% 90.4%;
+  --primary: 258 90% 66%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 188 86% 53%;
+  --secondary-foreground: 240 10% 4%;
+  --muted: 240 11% 12.2%;
+  --muted-foreground: 240 5% 65%;
+  --accent: 240 11% 15%;
+  --accent-foreground: 240 5% 90.4%;
+  --destructive: 0 84% 60%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 240 11% 18%;
+  --input: 240 11% 18%;
+  --ring: 258 90% 66%;
+  --radius: 0.5rem;
+}
+
+* {
+  border-color: #292933;
+}
+
+html,
+body {
+  background-color: #09090b;
+  color: #e4e4e7;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: 'Space Grotesk', 'Inter', sans-serif;
+}
+
+.font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+.noteloo-interactive {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.noteloo-interactive img {
+  -webkit-user-drag: none;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #09090b;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #292933;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3f3f4e;
+}

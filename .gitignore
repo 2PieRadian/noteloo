@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+.env.local
+.env.sentry-build-plugin
+*.log
+.DS_Store
+playwright-report/
+test-results/
+coverage/
+.noteloo-local-db.json
