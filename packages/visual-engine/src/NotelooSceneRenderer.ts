@@ -21,6 +21,7 @@ import {
   type MidiNote,
   type ParsedMidi,
   type PianoKeyCount,
+  type PianoKeyFinish,
   type QualityLevel,
   type StudioSceneConfig,
 } from '@noteloo/shared';
@@ -112,10 +113,50 @@ interface KeyMeshEntry {
   midi: number;
   isBlack: boolean;
   mesh: THREE.Mesh;
-  material: THREE.MeshStandardMaterial;
+  material: THREE.MeshPhysicalMaterial;
   restY: number;
   currentPress: number;
 }
+
+interface KeyFinishPreset {
+  whiteRoughness: number;
+  blackRoughness: number;
+  metalness: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+  reflectivity: number;
+  ior: number;
+  whiteEnvIntensity: number;
+  blackEnvIntensity: number;
+  useEnvMap: boolean;
+}
+
+export const PIANO_KEY_FINISH_PRESETS: Record<PianoKeyFinish, KeyFinishPreset> = {
+  matte: {
+    whiteRoughness: 0.18,
+    blackRoughness: 0.35,
+    metalness: 0.1,
+    clearcoat: 0,
+    clearcoatRoughness: 0,
+    reflectivity: 0.5,
+    ior: 1.5,
+    whiteEnvIntensity: 0,
+    blackEnvIntensity: 0,
+    useEnvMap: false,
+  },
+  shiny: {
+    whiteRoughness: 0.04,
+    blackRoughness: 0.05,
+    metalness: 0.06,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.035,
+    reflectivity: 1.0,
+    ior: 1.55,
+    whiteEnvIntensity: 1.2,
+    blackEnvIntensity: 1.65,
+    useEnvMap: true,
+  },
+};
 
 interface RippleSlot {
   active: boolean;
@@ -460,6 +501,7 @@ export class NotelooSceneRenderer {
   private lastBodyModel = '';
   private customBgTexture: THREE.Texture | null = null;
   private lastCustomBgUrl: string | null = null;
+  private keyEnvRenderTarget: THREE.WebGLRenderTarget | null = null;
   private onContextLostCb?: () => void;
   private onContextRestoredCb?: () => void;
 
@@ -646,10 +688,12 @@ export class NotelooSceneRenderer {
     blackGeo.translate(0, -PIANO_BLACK_KEY_HEIGHT / 2, PIANO_BLACK_KEY_DEPTH / 2);
 
     for (const k of PIANO_88_KEYS) {
-      const mat = new THREE.MeshStandardMaterial({
+      const mat = new THREE.MeshPhysicalMaterial({
         color: k.isBlack ? '#18181B' : '#F4F4F5',
         roughness: k.isBlack ? 0.35 : 0.18,
         metalness: 0.1,
+        clearcoat: 0,
+        clearcoatRoughness: 0,
         emissive: new THREE.Color('#000000'),
         emissiveIntensity: 0,
       });
@@ -746,6 +790,60 @@ export class NotelooSceneRenderer {
       this.scene.add(this.piano2DGroup);
     }
     this.update2DPianoScale();
+  }
+
+  private ensureKeyEnvMap(): THREE.Texture {
+    if (this.keyEnvRenderTarget) {
+      return this.keyEnvRenderTarget.texture;
+    }
+
+    const envScene = new THREE.Scene();
+    const disposables: Array<{ dispose: () => void }> = [];
+
+    const skyGeo = new THREE.SphereGeometry(30, 16, 12);
+    const skyMat = new THREE.MeshBasicMaterial({ color: '#06070C', side: THREE.BackSide });
+    disposables.push(skyGeo, skyMat);
+    envScene.add(new THREE.Mesh(skyGeo, skyMat));
+
+    const stripGeo = new THREE.PlaneGeometry(1, 1);
+    disposables.push(stripGeo);
+
+    const addStrip = (
+      x: number,
+      y: number,
+      z: number,
+      w: number,
+      h: number,
+      r: number,
+      g: number,
+      b: number,
+    ) => {
+      const mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+      mat.color.setRGB(r, g, b);
+      disposables.push(mat);
+      const mesh = new THREE.Mesh(stripGeo, mat);
+      mesh.position.set(x, y, z);
+      mesh.scale.set(w, h, 1);
+      mesh.lookAt(0, 0, 0);
+      envScene.add(mesh);
+    };
+
+    // Overhead & stage studio light strips for glossy key reflections
+    addStrip(0, 10, -14, 44, 4.5, 3.2, 3.3, 3.7);
+    addStrip(0, 16, -1, 44, 3.0, 2.4, 2.5, 2.8);
+    addStrip(0, 4.2, -18, 46, 2.0, 1.5, 2.0, 2.5);
+    addStrip(-18, 7, -4, 10, 4.0, 1.6, 0.9, 2.6);
+    addStrip(18, 7, -4, 10, 4.0, 0.8, 2.1, 2.5);
+    addStrip(0, -6, 12, 36, 8.0, 0.35, 0.4, 0.55);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+    this.keyEnvRenderTarget = pmrem.fromScene(envScene, 0.02);
+    pmrem.dispose();
+    for (const d of disposables) {
+      d.dispose();
+    }
+    return this.keyEnvRenderTarget.texture;
   }
 
   private get2DKeyMetrics(): { bottomY: number; heightWorld: number; topY: number } {
@@ -965,8 +1063,29 @@ export class NotelooSceneRenderer {
       this.bodyMaterial.opacity = 1;
     }
 
+    const finish: PianoKeyFinish = next.piano.keyFinish ?? 'matte';
+    const finishPreset = PIANO_KEY_FINISH_PRESETS[finish] ?? PIANO_KEY_FINISH_PRESETS.matte;
+    const keyEnvMap = finishPreset.useEnvMap ? this.ensureKeyEnvMap() : null;
+
     for (const k of this.keyEntries) {
       k.material.color.set(k.isBlack ? next.piano.blackKeyColor : next.piano.whiteKeyColor);
+      k.material.roughness = k.isBlack
+        ? finishPreset.blackRoughness
+        : finishPreset.whiteRoughness;
+      k.material.metalness = finishPreset.metalness;
+      k.material.clearcoat = finishPreset.clearcoat;
+      k.material.clearcoatRoughness = finishPreset.clearcoatRoughness;
+      k.material.reflectivity = finishPreset.reflectivity;
+      k.material.ior = finishPreset.ior;
+      k.material.envMapIntensity = k.isBlack
+        ? finishPreset.blackEnvIntensity
+        : finishPreset.whiteEnvIntensity;
+      if ((k.material.envMap === null) !== (keyEnvMap === null)) {
+        k.material.envMap = keyEnvMap;
+        k.material.needsUpdate = true;
+      } else {
+        k.material.envMap = keyEnvMap;
+      }
     }
     for (const k2 of this.key2DEntries) {
       k2.material.color.set(k2.isBlack ? next.piano.blackKeyColor : next.piano.whiteKeyColor);
@@ -1595,6 +1714,7 @@ export class NotelooSceneRenderer {
     }
     this.controls?.dispose();
     this.customBgTexture?.dispose();
+    this.keyEnvRenderTarget?.dispose();
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh || obj instanceof THREE.LineSegments) {
         obj.geometry.dispose();

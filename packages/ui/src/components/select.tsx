@@ -1,6 +1,7 @@
 import React from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown } from 'lucide-react';
+import { useFullscreenPortalContainer } from '../lib/use-fullscreen-portal-container.js';
 import { cn } from '../lib/utils.js';
 
 export const Select = SelectPrimitive.Root;
@@ -30,10 +31,14 @@ export function SelectTrigger({
 export function SelectContent({
   className,
   children,
+  container,
   ...props
-}: React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content>): React.JSX.Element {
+}: React.ComponentPropsWithoutRef<typeof SelectPrimitive.Content> & {
+  container?: React.ComponentPropsWithoutRef<typeof SelectPrimitive.Portal>['container'];
+}): React.JSX.Element {
+  const portalContainer = useFullscreenPortalContainer(container);
   return (
-    <SelectPrimitive.Portal>
+    <SelectPrimitive.Portal container={portalContainer}>
       <SelectPrimitive.Content
         position="popper"
         sideOffset={4}

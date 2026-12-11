@@ -1,6 +1,11 @@
 import React from 'react';
 import { useStudioStore } from '@noteloo/editor-core';
-import type { AudioEngineConfig, EffectDirection, StudioSelection } from '@noteloo/shared';
+import type {
+  AudioEngineConfig,
+  EffectDirection,
+  PianoKeyFinish,
+  StudioSelection,
+} from '@noteloo/shared';
 import {
   Button,
   Label,
@@ -158,6 +163,21 @@ export function StudioRightPanel(): React.JSX.Element {
                 suffix="x"
                 onChange={(v) => updatePiano({ keyHeight2D: v })}
               />
+              <div className="space-y-1.5">
+                <Label>Key Finish</Label>
+                <Select
+                  value={scene.piano.keyFinish ?? 'matte'}
+                  onValueChange={(v) => updatePiano({ keyFinish: v as PianoKeyFinish })}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="matte">Matte</SelectItem>
+                    <SelectItem value="shiny">Shiny</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
               <ColorRow
                 label="Chassis Color"
                 value={scene.piano.bodyColor}

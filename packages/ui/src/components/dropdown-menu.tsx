@@ -1,5 +1,6 @@
 import React from 'react';
 import * as DropdownPrimitive from '@radix-ui/react-dropdown-menu';
+import { useFullscreenPortalContainer } from '../lib/use-fullscreen-portal-container.js';
 import { cn } from '../lib/utils.js';
 
 export const DropdownMenu = DropdownPrimitive.Root;
@@ -8,10 +9,14 @@ export const DropdownMenuTrigger = DropdownPrimitive.Trigger;
 export function DropdownMenuContent({
   className,
   sideOffset = 6,
+  container,
   ...props
-}: React.ComponentPropsWithoutRef<typeof DropdownPrimitive.Content>): React.JSX.Element {
+}: React.ComponentPropsWithoutRef<typeof DropdownPrimitive.Content> & {
+  container?: React.ComponentPropsWithoutRef<typeof DropdownPrimitive.Portal>['container'];
+}): React.JSX.Element {
+  const portalContainer = useFullscreenPortalContainer(container);
   return (
-    <DropdownPrimitive.Portal>
+    <DropdownPrimitive.Portal container={portalContainer}>
       <DropdownPrimitive.Content
         sideOffset={sideOffset}
         className={cn(

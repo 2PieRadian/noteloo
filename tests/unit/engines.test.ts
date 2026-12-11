@@ -34,6 +34,7 @@ import {
   NOTE_RECT_VERTEX,
   NoteRectLayoutPool,
   PIANO_KEYBED_TOP_Y,
+  PIANO_KEY_FINISH_PRESETS,
   WHITE_KEY_REST_TOP_Y,
   compute2DKeyMetrics,
   computeKeyPressAngle,
@@ -490,6 +491,7 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
 
   it('validates, computes, stores, and keyframes customizable 2D piano key height', () => {
     expect(DEFAULT_SCENE_CONFIG.piano.keyHeight2D).toBe(1);
+    expect(DEFAULT_SCENE_CONFIG.piano.keyFinish).toBe('matte');
     expect(DEFAULT_SCENE_CONFIG.piano.keyPressGlow).toBe(false);
     expect(DEFAULT_SCENE_CONFIG.piano.keyPressGlow2D).toBe(true);
 
@@ -509,7 +511,18 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     });
     expect(parsedDefault.keyCount2D).toBe(88);
     expect(parsedDefault.keyHeight2D).toBe(1);
+    expect(parsedDefault.keyFinish).toBe('matte');
     expect(parsedDefault.keyPressGlow2D).toBe(true);
+
+    expect(
+      PianoConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.piano, keyFinish: 'shiny' }).keyFinish,
+    ).toBe('shiny');
+    expect(PIANO_KEY_FINISH_PRESETS.matte.useEnvMap).toBe(false);
+    expect(PIANO_KEY_FINISH_PRESETS.shiny.useEnvMap).toBe(true);
+    expect(PIANO_KEY_FINISH_PRESETS.shiny.clearcoat).toBeGreaterThan(0.5);
+    expect(PIANO_KEY_FINISH_PRESETS.shiny.blackRoughness).toBeLessThan(
+      PIANO_KEY_FINISH_PRESETS.matte.blackRoughness,
+    );
 
     expect(
       PianoConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.piano, keyHeight2D: 2.2 }).keyHeight2D,

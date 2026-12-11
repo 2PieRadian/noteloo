@@ -1,6 +1,7 @@
 import React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
+import { useFullscreenPortalContainer } from '../lib/use-fullscreen-portal-container.js';
 import { cn } from '../lib/utils.js';
 
 export const Dialog = DialogPrimitive.Root;
@@ -10,10 +11,14 @@ export const DialogClose = DialogPrimitive.Close;
 export function DialogContent({
   className,
   children,
+  container,
   ...props
-}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>): React.JSX.Element {
+}: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
+  container?: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Portal>['container'];
+}): React.JSX.Element {
+  const portalContainer = useFullscreenPortalContainer(container);
   return (
-    <DialogPrimitive.Portal>
+    <DialogPrimitive.Portal container={portalContainer}>
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm" />
       <DialogPrimitive.Content
         className={cn(

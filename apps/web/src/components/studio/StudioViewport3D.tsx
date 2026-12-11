@@ -21,7 +21,17 @@ import {
   Slider,
   Switch,
 } from '@noteloo/ui';
-import { Camera, Maximize2, Minimize2, Pause, Play, RotateCcw, AlertTriangle } from 'lucide-react';
+import {
+  AlertTriangle,
+  Camera,
+  Eye,
+  EyeOff,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  RotateCcw,
+} from 'lucide-react';
 
 export interface StudioViewport3DProps {
   audioEngine: PianoAudioEngine;
@@ -52,6 +62,7 @@ export function StudioViewport3D({
 
   const [contextLost, setContextLost] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
   const [caps, setCaps] = useState<GraphicsCapabilities | null>(null);
   const [fpsDisplay, setFpsDisplay] = useState(60);
 
@@ -64,6 +75,27 @@ export function StudioViewport3D({
 
   useEffect(() => {
     void detectGraphicsCapabilities().then(setCaps);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key.toLowerCase() === 'h') {
+        setHudVisible((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   // Expose imperative seek handler for timeline scrubbing
@@ -272,16 +304,23 @@ export function StudioViewport3D({
     }
   };
 
+  useEffect(() => {
+    const syncFullscreen = () => {
+      setIsFullscreen(document.fullscreenElement === containerRef.current);
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    return () => document.removeEventListener('fullscreenchange', syncFullscreen);
+  }, []);
+
   const toggleFullscreen = async () => {
     const el = containerRef.current;
     if (!el) return;
     if (!document.fullscreenElement) {
       await el.requestFullscreen().catch(() => null);
-      setIsFullscreen(true);
     } else {
       await document.exitFullscreen().catch(() => null);
-      setIsFullscreen(false);
     }
+    setIsFullscreen(document.fullscreenElement === el);
   };
 
   return (
@@ -304,7 +343,21 @@ export function StudioViewport3D({
         </div>
       )}
 
+      {!hudVisible && (
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          onClick={() => setHudVisible(true)}
+          aria-label="Show viewport UI"
+          title="Show UI (H)"
+          className="absolute right-3 top-3 z-10 rounded-lg border border-[#292933]/70 bg-[#121216]/60 opacity-35 backdrop-blur-md transition-opacity hover:opacity-100"
+        >
+          <Eye className="h-3.5 w-3.5" />
+        </Button>
+      )}
+
       {/* Top Overlay: Camera & Quality HUD */}
+      {hudVisible && (
       <div className="pointer-events-none absolute left-3 right-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2">
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-[#292933] bg-[#121216]/85 px-2.5 py-1.5 backdrop-blur-md">
           <Camera className="h-3.5 w-3.5 text-[#22D3EE]" />
@@ -382,7 +435,7 @@ export function StudioViewport3D({
                 <SelectTrigger className="h-7 w-36 border-0 bg-transparent px-1 text-xs">
                   <SelectValue />
                 </SelectTrigger>
-                <SelectContent>
+                <SelectContent container={isFullscreen ? containerRef.current : undefined}>
                   <SelectItem value="hero-angled">Hero Angled</SelectItem>
                   <SelectItem value="top-down">Top-Down Overhead</SelectItem>
                   <SelectItem value="cinematic-low">Cinematic Low</SelectItem>
@@ -435,13 +488,22 @@ export function StudioViewport3D({
             <SelectTrigger className="h-7 w-24 border-0 bg-transparent px-1 text-xs">
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent container={isFullscreen ? containerRef.current : undefined}>
               <SelectItem value="low">Low</SelectItem>
               <SelectItem value="medium">Medium</SelectItem>
               <SelectItem value="high">High</SelectItem>
               <SelectItem value="ultra">Ultra</SelectItem>
             </SelectContent>
           </Select>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            onClick={() => setHudVisible(false)}
+            aria-label="Hide viewport UI"
+            title="Hide UI (H)"
+          >
+            <EyeOff className="h-3.5 w-3.5" />
+          </Button>
           <Button
             size="icon-sm"
             variant="ghost"
@@ -456,8 +518,10 @@ export function StudioViewport3D({
           </Button>
         </div>
       </div>
+      )}
 
       {/* Bottom Floating Quick Transport */}
+      {hudVisible && (
       <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2">
         <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-[#292933] bg-[#121216]/90 px-3 py-1.5 shadow-xl backdrop-blur-md">
           <Button
@@ -487,6 +551,7 @@ export function StudioViewport3D({
           </Button>
         </div>
       </div>
+      )}
     </div>
   );
 }

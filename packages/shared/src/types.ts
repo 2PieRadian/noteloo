@@ -85,10 +85,14 @@ export type PianoModelType = z.infer<typeof PianoModelSchema>;
 export const PianoKeyCountSchema = z.union([z.literal(88), z.literal(61)]);
 export type PianoKeyCount = z.infer<typeof PianoKeyCountSchema>;
 
+export const PianoKeyFinishSchema = z.enum(['matte', 'shiny']);
+export type PianoKeyFinish = z.infer<typeof PianoKeyFinishSchema>;
+
 export const PianoConfigSchema = z.object({
   model: PianoModelSchema,
   keyCount2D: PianoKeyCountSchema.default(88),
   keyHeight2D: z.number().min(0.4).max(2.5).default(1),
+  keyFinish: PianoKeyFinishSchema.default('matte'),
   bodyColor: z.string(),
   whiteKeyColor: z.string(),
   blackKeyColor: z.string(),
