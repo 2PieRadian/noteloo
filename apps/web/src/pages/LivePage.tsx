@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { PianoAudioEngine } from '@noteloo/audio-engine';
+import { PianoAudioEngine, preloadConcertGrandSamples } from '@noteloo/audio-engine';
 import {
   WebMidiManager,
   checkWebMidiSupport,
@@ -212,6 +212,7 @@ export function LivePage(): React.JSX.Element {
   }, [pianoModel, liveViewMode, keyHeight2D, highlightKeys3D, highlightKeys2D]);
 
   useEffect(() => {
+    preloadConcertGrandSamples();
     const unsubDevices = midiManager.onDevicesChanged((list) => {
       setDevices(list);
     });

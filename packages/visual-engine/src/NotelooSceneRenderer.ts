@@ -17,9 +17,11 @@ import {
 } from '@noteloo/midi-engine';
 import {
   QUALITY_PRESETS,
+  resolveKeyBorderRadii,
   type CameraPresetId,
   type MidiNote,
   type ParsedMidi,
+  type PianoConfig,
   type PianoKeyCount,
   type PianoKeyFinish,
   type QualityLevel,
@@ -100,6 +102,19 @@ export function compute2DKeyMetrics(keyHeight2D = 1): {
   };
 }
 
+/**
+ * Resolves the highlight/glow color for a pressed piano key based on hand assignment.
+ */
+export function resolvePressedKeyColor(
+  piano: Pick<PianoConfig, 'accentGlowColor'> & { leftHandAccentGlowColor?: string },
+  hand: 'left' | 'right',
+  leftFallback = '#22D3EE',
+): string {
+  return hand === 'left'
+    ? (piano.leftHandAccentGlowColor ?? leftFallback)
+    : piano.accentGlowColor;
+}
+
 interface Key2DMeshEntry {
   midi: number;
   isBlack: boolean;
@@ -122,6 +137,7 @@ interface KeyMeshEntry {
   material: THREE.MeshPhysicalMaterial;
   restY: number;
   currentPress: number;
+  lastHand: 'left' | 'right';
 }
 
 interface KeyFinishPreset {
@@ -454,7 +470,8 @@ export class NotelooSceneRenderer {
     uBackgroundColor: { value: THREE.Color };
     uBackgroundOpacity: { value: number };
     uBorderWidth: { value: number };
-    uBorderRadius: { value: number };
+    uWhiteKeyBorderRadius: { value: number };
+    uBlackKeyBorderRadius: { value: number };
     uBorderColorMode: { value: number };
     uBorderColor: { value: THREE.Color };
     uBorderOpacity: { value: number };
@@ -501,6 +518,7 @@ export class NotelooSceneRenderer {
   private readonly noteLayoutPool = new NoteRectLayoutPool(MAX_FALLING_NOTES);
   private readonly activeKeyVelocities = new Float32Array(88);
   private readonly prevKeyVelocities = new Float32Array(88);
+  private readonly activeKeyHands = new Uint8Array(88);
   private readonly dummy = new THREE.Object3D();
   private readonly tempColor = new THREE.Color();
   private readonly tempColorB = new THREE.Color();
@@ -718,6 +736,7 @@ export class NotelooSceneRenderer {
         material: mat,
         restY,
         currentPress: 0,
+        lastHand: k.midi < 60 ? 'left' : 'right',
       });
     }
 
@@ -938,7 +957,8 @@ export class NotelooSceneRenderer {
       uBackgroundColor: { value: new THREE.Color('#121216') },
       uBackgroundOpacity: { value: 1 },
       uBorderWidth: { value: 1.5 },
-      uBorderRadius: { value: 0 },
+      uWhiteKeyBorderRadius: { value: 0 },
+      uBlackKeyBorderRadius: { value: 0 },
       uBorderColorMode: { value: 1 },
       uBorderColor: { value: new THREE.Color('#FFFFFF') },
       uBorderOpacity: { value: 0.35 },
@@ -1109,8 +1129,10 @@ export class NotelooSceneRenderer {
       (next.notes.backgroundMode ?? 'note') === 'custom' ? 1 : 0;
     this.noteUniforms.uBackgroundColor.value.set(next.notes.backgroundColor ?? '#121216');
     this.noteUniforms.uBackgroundOpacity.value = next.notes.backgroundOpacity ?? 1;
+    const keyRadii = resolveKeyBorderRadii(next.notes);
     this.noteUniforms.uBorderWidth.value = next.notes.borderWidth ?? 1.5;
-    this.noteUniforms.uBorderRadius.value = next.notes.borderRadius ?? 0;
+    this.noteUniforms.uWhiteKeyBorderRadius.value = keyRadii.white;
+    this.noteUniforms.uBlackKeyBorderRadius.value = keyRadii.black;
     this.noteUniforms.uBorderColorMode.value =
       (next.notes.borderColorMode ?? 'custom') === 'custom' ? 1 : 0;
     this.noteUniforms.uBorderColor.value.set(next.notes.borderColor ?? '#FFFFFF');
@@ -1221,6 +1243,7 @@ export class NotelooSceneRenderer {
     this.activeLiveBarByKey.fill(null);
     this.activeKeyVelocities.fill(0);
     this.prevKeyVelocities.fill(0);
+    this.activeKeyHands.fill(0);
   }
 
   private resolveNoteColor(note: MidiNote, out: THREE.Color): void {
@@ -1312,7 +1335,7 @@ export class NotelooSceneRenderer {
     this.noteNotchArray[notchOffset] = leftInset;
     this.noteNotchArray[notchOffset + 1] = rightInset;
     this.noteNotchArray[notchOffset + 2] = wingLift;
-    this.noteNotchArray[notchOffset + 3] = 0;
+    this.noteNotchArray[notchOffset + 3] = keyGeo.isBlack ? 1 : 0;
     return true;
   }
 
@@ -1343,6 +1366,7 @@ export class NotelooSceneRenderer {
     if (this.liveNoteMode) {
       this.visibleNotes.length = 0;
       this.activeKeyVelocities.fill(0);
+      this.activeKeyHands.fill(0);
     } else {
       queryVisibleNotes(
         this.midiIndex,
@@ -1351,6 +1375,7 @@ export class NotelooSceneRenderer {
         0.35,
         this.visibleNotes,
         this.activeKeyVelocities,
+        this.activeKeyHands,
       );
     }
 
@@ -1358,6 +1383,7 @@ export class NotelooSceneRenderer {
       for (let i = 0; i < 88; i++) {
         if (liveKeyVelocities[i]! > this.activeKeyVelocities[i]!) {
           this.activeKeyVelocities[i] = liveKeyVelocities[i]!;
+          this.activeKeyHands[i] = 21 + i < 60 ? 1 : 2;
         }
       }
     }
@@ -1561,10 +1587,12 @@ export class NotelooSceneRenderer {
       const highlight2D = pianoCfg.keyPressGlow2D ?? true;
       for (let k = 0; k < this.key2DEntries.length; k++) {
         const entry2D = this.key2DEntries[k]!;
-        const vel = this.activeKeyVelocities[entry2D.midi - 21] ?? 0;
+        const keyIdx = entry2D.midi - 21;
+        const vel = this.activeKeyVelocities[keyIdx] ?? 0;
         const baseColor = entry2D.isBlack ? pianoCfg.blackKeyColor : pianoCfg.whiteKeyColor;
         if (vel > 0.01 && highlight2D) {
-          const activeCol = entry2D.midi < 60 ? noteCfg.leftHandColor : pianoCfg.accentGlowColor;
+          const hand = this.activeKeyHands[keyIdx] === 1 ? 'left' : 'right';
+          const activeCol = resolvePressedKeyColor(pianoCfg, hand, noteCfg.leftHandColor);
           entry2D.material.color.set(baseColor).lerp(this.tempColor.set(activeCol), 0.78);
         } else {
           entry2D.material.color.set(baseColor);
@@ -1586,8 +1614,17 @@ export class NotelooSceneRenderer {
           entry.currentPress,
         );
 
+        if (vel > 0.01) {
+          entry.lastHand = this.activeKeyHands[i] === 1 ? 'left' : 'right';
+        }
+
         if (pianoCfg.keyPressGlow && entry.currentPress > 0.05) {
-          entry.material.emissive.set(pianoCfg.accentGlowColor);
+          const activeCol = resolvePressedKeyColor(
+            pianoCfg,
+            entry.lastHand,
+            noteCfg.leftHandColor,
+          );
+          entry.material.emissive.set(activeCol);
           entry.material.emissiveIntensity = entry.currentPress * pianoCfg.keyGlowIntensity;
         } else {
           entry.material.emissiveIntensity = 0;

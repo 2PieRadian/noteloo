@@ -85,7 +85,8 @@ export const NOTE_RECT_VERTEX = /* glsl */ `
   attribute vec4 aNotchRole;
   attribute vec2 aSideNormal;
 
-  uniform float uBorderRadius;
+  uniform float uWhiteKeyBorderRadius;
+  uniform float uBlackKeyBorderRadius;
   uniform float uViewportScale;
   uniform float uViewportHeight;
 
@@ -160,7 +161,8 @@ export const NOTE_RECT_VERTEX = /* glsl */ `
     float yTop = halfSize.y;
     float ySplit = hasBot ? (-halfSize.y + wingLift * instScale.y) : yBot;
 
-    float rBase = uBorderRadius * worldPerLogicalPx;
+    float noteBorderRadius = aNoteNotch.w > 0.5 ? uBlackKeyBorderRadius : uWhiteKeyBorderRadius;
+    float rBase = noteBorderRadius * worldPerLogicalPx;
     float topHalfH = max(0.0, 0.5 * (yTop - ySplit));
     float botHalfW = max(0.0, 0.5 * (xBotR - xBotL));
     float botHalfH = max(0.0, 0.5 * (ySplit - yBot));

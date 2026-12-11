@@ -5,6 +5,39 @@ export const CONCERT_GRAND_ANCHOR_MIDIS = [
 ] as const;
 const ANCHOR_MIDIS = CONCERT_GRAND_ANCHOR_MIDIS;
 
+export const SALAMANDER_SAMPLE_MAP: ReadonlyArray<{ midi: number; file: string }> = [
+  { midi: 21, file: 'A0.mp3' },
+  { midi: 24, file: 'C1.mp3' },
+  { midi: 27, file: 'Ds1.mp3' },
+  { midi: 30, file: 'Fs1.mp3' },
+  { midi: 33, file: 'A1.mp3' },
+  { midi: 36, file: 'C2.mp3' },
+  { midi: 39, file: 'Ds2.mp3' },
+  { midi: 42, file: 'Fs2.mp3' },
+  { midi: 45, file: 'A2.mp3' },
+  { midi: 48, file: 'C3.mp3' },
+  { midi: 51, file: 'Ds3.mp3' },
+  { midi: 54, file: 'Fs3.mp3' },
+  { midi: 57, file: 'A3.mp3' },
+  { midi: 60, file: 'C4.mp3' },
+  { midi: 63, file: 'Ds4.mp3' },
+  { midi: 66, file: 'Fs4.mp3' },
+  { midi: 69, file: 'A4.mp3' },
+  { midi: 72, file: 'C5.mp3' },
+  { midi: 75, file: 'Ds5.mp3' },
+  { midi: 78, file: 'Fs5.mp3' },
+  { midi: 81, file: 'A5.mp3' },
+  { midi: 84, file: 'C6.mp3' },
+  { midi: 87, file: 'Ds6.mp3' },
+  { midi: 90, file: 'Fs6.mp3' },
+  { midi: 93, file: 'A6.mp3' },
+  { midi: 96, file: 'C7.mp3' },
+  { midi: 99, file: 'Ds7.mp3' },
+  { midi: 102, file: 'Fs7.mp3' },
+  { midi: 105, file: 'A7.mp3' },
+  { midi: 108, file: 'C8.mp3' },
+];
+
 type VelocityLayer = 'soft' | 'forte';
 
 export interface AnchorPcmPair {
@@ -17,6 +50,11 @@ export interface CachedPcmBank {
   notes: Map<number, AnchorPcmPair>;
   soundboardIrL: Float32Array;
   soundboardIrR: Float32Array;
+}
+
+interface DecodedSamplePcm {
+  channels: Float32Array[];
+  length: number;
 }
 
 interface ActiveVoice {
@@ -32,6 +70,10 @@ interface ActiveVoice {
 }
 
 const pcmCacheBySampleRate = new Map<number, CachedPcmBank>();
+const rawMp3BytesCache = new Map<number, ArrayBuffer>();
+const decodedSampleCacheBySr = new Map<number, Map<number, DecodedSamplePcm>>();
+let rawFetchPromise: Promise<boolean> | null = null;
+const decodePromiseBySr = new Map<number, Promise<boolean>>();
 
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
@@ -42,9 +84,8 @@ function midiToFreq(midi: number): number {
 }
 
 /**
- * Models the Sitka spruce soundboard & bridge acoustic impedance curve:
- * attenuates inefficient ultra-low sub-bass fundamentals while adding warm wooden formants
- * and gentle high-frequency air rolloff.
+ * Models the Sitka spruce soundboard & bridge acoustic impedance curve
+ * for the procedural fallback bank.
  */
 function soundboardResponse(freqHz: number): number {
   const rad = 0.28 + 0.72 * ((freqHz * freqHz) / (freqHz * freqHz + 95 * 95));
@@ -66,10 +107,6 @@ function soundboardResponse(freqHz: number): number {
   return rad * Math.max(0.4, body) * air;
 }
 
-/**
- * Synthesizes one anchor concert-grand note using stiff-string inharmonicity,
- * two-stage prompt/aftersound decay, unison choir detuning, and felt hammer impact modes.
- */
 function synthesizeAnchorNotePcm(
   midi: number,
   layer: VelocityLayer,
@@ -79,13 +116,11 @@ function synthesizeAnchorNotePcm(
   const f0 = midiToFreq(midi);
   const isForte = layer === 'forte';
 
-  // Realistic register decay: ~7.2s in deep bass down to ~0.9s at top treble
   const baseTauAfter = 7.6 * Math.pow(0.032, Math.pow(normPitch, 1.08));
   const durationSec = clamp(baseTauAfter * 1.85 + 0.45, 0.7, 7.2);
   const len = Math.floor(durationSec * sampleRate);
   const out = new Float32Array(len);
 
-  // Calibrated Steinway-like flexural stiffness B
   const B =
     0.000048 * Math.pow(2, (midi - 52) / 11.2) + 0.000095 * Math.exp(-(midi - 21) / 9);
   const strikeRatio = 1 / (7.2 + 3.2 * normPitch);
@@ -93,7 +128,6 @@ function synthesizeAnchorNotePcm(
   const maxEffectivePartial = isForte ? 24 - 16 * normPitch : 14 - 8.5 * normPitch;
   const baseTauPrompt = 0.40 * Math.pow(0.24, normPitch);
 
-  // Bass has 1 wound string, tenor has 2, mid/treble have 3 unison strings
   const unisonCount = midi < 34 ? 1 : midi < 43 ? 2 : 3;
   const detuneCents =
     unisonCount === 1 ? [0] : unisonCount === 2 ? [-0.35, 0.38] : [0, 0.48, -0.42];
@@ -111,10 +145,8 @@ function synthesizeAnchorNotePcm(
 
     const tauAfter = baseTauAfter / (1 + 0.22 * Math.pow(n, 1.32));
     const tauPrompt = baseTauPrompt / (1 + 0.24 * n);
-    // Golden-ratio phase dispersion prevents artificial phase-locked attack spikes
     const phi = (n * 2.3999632297) % (2 * Math.PI);
 
-    // 1. Prompt sound (fast vertical energy transfer into soundboard)
     const promptAmp = amp * (isForte ? 0.40 : 0.26);
     {
       const w = (2 * Math.PI * fn) / sampleRate;
@@ -134,7 +166,6 @@ function synthesizeAnchorNotePcm(
       }
     }
 
-    // 2. Singing aftersound (horizontal polarization + unison string beating on core partials)
     const strings = n <= 4 ? unisonCount : 1;
     const afterAmp = (amp * (isForte ? 0.60 : 0.74)) / strings;
     for (let s = 0; s < strings; s++) {
@@ -158,7 +189,6 @@ function synthesizeAnchorNotePcm(
     }
   }
 
-  // 3. Wooden hammer felt & keybed impact transient (no harsh white-noise hiss)
   const hammerLevel = isForte ? 0.125 : 0.038;
   const hammerModes = [
     { f: clamp(f0 * 0.85, 95, 260), tau: 0.0085, weight: 0.55 },
@@ -181,7 +211,6 @@ function synthesizeAnchorNotePcm(
     }
   }
 
-  // 4. Smooth raised-cosine felt compression attack (guarantees out[0] === 0, zero click)
   const attackSec = (isForte ? 0.0018 : 0.0052) * (1.25 - 0.5 * normPitch);
   const attackSamples = Math.min(len, Math.max(8, Math.round(sampleRate * attackSec)));
   for (let i = 0; i < attackSamples; i++) {
@@ -189,14 +218,12 @@ function synthesizeAnchorNotePcm(
   }
   if (len > 0) out[0] = 0;
 
-  // 5. Smooth end-of-buffer tail fade
   const tailSamples = Math.min(len, Math.round(sampleRate * 0.08));
   for (let i = 0; i < tailSamples; i++) {
     const idx = len - 1 - i;
     out[idx]! *= i / tailSamples;
   }
 
-  // 6. Perceptual early-window RMS normalization with peak headroom protection
   const earlyN = Math.min(len, Math.round(sampleRate * 0.18));
   let sumSq = 0;
   let peak = 0;
@@ -220,22 +247,17 @@ function synthesizeAnchorNotePcm(
   return out;
 }
 
-/**
- * Generates a short (~125ms) stereo wooden soundboard & open-lid acoustic impulse response.
- */
 function synthesizeSoundboardIr(sampleRate: number): { left: Float32Array; right: Float32Array } {
   const len = Math.max(256, Math.round(sampleRate * 0.125));
   const left = new Float32Array(len);
   const right = new Float32Array(len);
 
-  // Deterministic pseudo-random helper for dense wooden diffusion
   let seed = 0x51a7e123;
   const nextRand = (): number => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     return (seed / 0xffffffff) * 2 - 1;
   };
 
-  // Early spruce soundboard & lid reflections (decorrelated L/R)
   const earlyTapCount = 24;
   for (let t = 0; t < earlyTapCount; t++) {
     const delayL = Math.round((0.0014 + t * 0.0018 + (t % 3) * 0.0004) * sampleRate);
@@ -245,11 +267,10 @@ function synthesizeSoundboardIr(sampleRate: number): { left: Float32Array; right
     if (delayR < len) right[delayR]! += amp * (t % 2 === 0 ? -0.85 : 1);
   }
 
-  // Smooth diffuse wooden body tail
   const tailStart = Math.round(0.006 * sampleRate);
   let lpL = 0;
   let lpR = 0;
-  const lpAlpha = 0.24; // Warm wood damping (~2.2kHz)
+  const lpAlpha = 0.24;
   for (let i = tailStart; i < len; i++) {
     const env = Math.exp(-(i - tailStart) / (sampleRate * 0.028)) * 0.055;
     lpL = lpL + lpAlpha * (nextRand() * env - lpL);
@@ -258,7 +279,6 @@ function synthesizeSoundboardIr(sampleRate: number): { left: Float32Array; right
     right[i]! += lpR;
   }
 
-  // Normalize stereo IR energy so ConvolverNode (normalize=false) has predictable wet level
   let energy = 0;
   for (let i = 0; i < len; i++) {
     energy += left[i]! * left[i]! + right[i]! * right[i]!;
@@ -296,11 +316,95 @@ export function getConcertGrandPcmBank(sampleRate: number): CachedPcmBank {
   return bank;
 }
 
-function findNearestAnchorMidi(midi: number): number {
-  let best: number = ANCHOR_MIDIS[0];
+async function fetchRawSampleBytes(basePath = '/samples/concert-grand'): Promise<boolean> {
+  if (rawMp3BytesCache.size === SALAMANDER_SAMPLE_MAP.length) return true;
+  if (typeof fetch !== 'function' || typeof window === 'undefined') return false;
+  if (rawFetchPromise) return rawFetchPromise;
+
+  rawFetchPromise = (async () => {
+    try {
+      await Promise.all(
+        SALAMANDER_SAMPLE_MAP.map(async ({ midi, file }) => {
+          if (rawMp3BytesCache.has(midi)) return;
+          const res = await fetch(`${basePath}/${file}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status} for ${file}`);
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength < 1024) throw new Error(`Empty sample ${file}`);
+          rawMp3BytesCache.set(midi, buf);
+        }),
+      );
+      return rawMp3BytesCache.size === SALAMANDER_SAMPLE_MAP.length;
+    } catch {
+      return false;
+    } finally {
+      rawFetchPromise = null;
+    }
+  })();
+
+  return rawFetchPromise;
+}
+
+/**
+ * Fetches and decodes the 30-key stereo Yamaha C5 Salamander Concert Grand sample set
+ * for the active Tone Web Audio context (live or OfflineAudioContext).
+ * Returns false gracefully if samples cannot be fetched (e.g. non-browser test runners).
+ */
+export async function prepareConcertGrandSamples(
+  basePath = '/samples/concert-grand',
+): Promise<boolean> {
+  const ctx = Tone.getContext();
+  const sr = ctx.sampleRate || 48000;
+  const cachedForSr = decodedSampleCacheBySr.get(sr);
+  if (cachedForSr && cachedForSr.size === SALAMANDER_SAMPLE_MAP.length) {
+    return true;
+  }
+
+  const inflight = decodePromiseBySr.get(sr);
+  if (inflight) return inflight;
+
+  const task = (async () => {
+    const fetched = await fetchRawSampleBytes(basePath);
+    if (!fetched) return false;
+
+    try {
+      const decodedMap = new Map<number, DecodedSamplePcm>();
+      await Promise.all(
+        SALAMANDER_SAMPLE_MAP.map(async ({ midi }) => {
+          const bytes = rawMp3BytesCache.get(midi);
+          if (!bytes) throw new Error(`Missing raw sample ${midi}`);
+          const audioBuf = await ctx.decodeAudioData(bytes.slice(0));
+          const channels: Float32Array[] = [];
+          for (let c = 0; c < audioBuf.numberOfChannels; c++) {
+            channels.push(new Float32Array(audioBuf.getChannelData(c)));
+          }
+          decodedMap.set(midi, { channels, length: audioBuf.length });
+        }),
+      );
+      decodedSampleCacheBySr.set(sr, decodedMap);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      decodePromiseBySr.delete(sr);
+    }
+  })();
+
+  decodePromiseBySr.set(sr, task);
+  return task;
+}
+
+/**
+ * Triggers background sample prefetch in browser UIs so playback/live keys start with zero wait.
+ */
+export function preloadConcertGrandSamples(basePath = '/samples/concert-grand'): void {
+  void fetchRawSampleBytes(basePath);
+}
+
+function findNearestInList(midi: number, sortedMidis: readonly number[]): number {
+  let best = sortedMidis[0]!;
   let bestDist = Math.abs(midi - best);
-  for (let i = 1; i < ANCHOR_MIDIS.length; i++) {
-    const candidate = ANCHOR_MIDIS[i]!;
+  for (let i = 1; i < sortedMidis.length; i++) {
+    const candidate = sortedMidis[i]!;
     const dist = Math.abs(midi - candidate);
     if (dist < bestDist) {
       best = candidate;
@@ -310,23 +414,29 @@ function findNearestAnchorMidi(midi: number): number {
   return best;
 }
 
+const SALAMANDER_ANCHOR_MIDIS = SALAMANDER_SAMPLE_MAP.map((s) => s.midi);
+
 /**
- * Polyphonic acoustic Concert Grand Piano instrument built on Tone.getContext()
- * for both real-time MIDI playback/live input and deterministic Tone.Offline rendering.
+ * Polyphonic Concert Grand Piano instrument using real 30-zone stereo Yamaha C5 Salamander
+ * samples when available in the browser, with an automatic physical-model synthesis fallback.
  */
 export class ConcertGrandInstrument {
-  private readonly maxPolyphony = 56;
+  private readonly maxPolyphony = 64;
   private readonly outputGain: Tone.Gain;
   private readonly inputBus: GainNode;
   private readonly dryGain: GainNode;
-  private readonly bodyWetGain: GainNode;
-  private readonly bodyConvolver: ConvolverNode;
-  private readonly bodyLowShelf: BiquadFilterNode;
-  private readonly bodyMudDip: BiquadFilterNode;
-  private readonly bodyAirFilter: BiquadFilterNode;
+  private readonly bodyWetGain: GainNode | null = null;
+  private readonly bodyConvolver: ConvolverNode | null = null;
+  private readonly warmthLowShelf: BiquadFilterNode;
+  private readonly bodyPresence: BiquadFilterNode;
+  private readonly singingPresence: BiquadFilterNode;
+  private readonly airShelf: BiquadFilterNode;
   private readonly compressor: DynamicsCompressorNode;
+  private readonly makeupGain: GainNode;
 
-  private readonly audioBuffers = new Map<number, { soft: AudioBuffer; forte: AudioBuffer }>();
+  private readonly usingSamples: boolean;
+  private readonly sampleBuffers = new Map<number, AudioBuffer>();
+  private readonly synthBuffers = new Map<number, { soft: AudioBuffer; forte: AudioBuffer }>();
   private readonly activeVoices: ActiveVoice[] = [];
   private readonly heldLiveVoices = new Map<number, ActiveVoice>();
   private readonly sustainedLiveVoices = new Map<number, ActiveVoice>();
@@ -336,68 +446,96 @@ export class ConcertGrandInstrument {
   constructor(destination: Tone.ToneAudioNode) {
     const ctx = Tone.getContext();
     const sr = ctx.sampleRate || 48000;
-    const pcmBank = getConcertGrandPcmBank(sr);
+    const decodedSamples = decodedSampleCacheBySr.get(sr);
+    this.usingSamples = Boolean(
+      decodedSamples && decodedSamples.size === SALAMANDER_SAMPLE_MAP.length,
+    );
 
-    for (const [anchor, pair] of pcmBank.notes) {
-      const softBuf = ctx.createBuffer(1, pair.soft.length, sr);
-      softBuf.getChannelData(0).set(pair.soft);
-      const forteBuf = ctx.createBuffer(1, pair.forte.length, sr);
-      forteBuf.getChannelData(0).set(pair.forte);
-      this.audioBuffers.set(anchor, { soft: softBuf, forte: forteBuf });
+    if (this.usingSamples && decodedSamples) {
+      for (const [midi, pcm] of decodedSamples) {
+        const buf = ctx.createBuffer(pcm.channels.length, pcm.length, sr);
+        for (let c = 0; c < pcm.channels.length; c++) {
+          buf.getChannelData(c).set(pcm.channels[c]!);
+        }
+        this.sampleBuffers.set(midi, buf);
+      }
+    } else {
+      const pcmBank = getConcertGrandPcmBank(sr);
+      for (const [anchor, pair] of pcmBank.notes) {
+        const softBuf = ctx.createBuffer(1, pair.soft.length, sr);
+        softBuf.getChannelData(0).set(pair.soft);
+        const forteBuf = ctx.createBuffer(1, pair.forte.length, sr);
+        forteBuf.getChannelData(0).set(pair.forte);
+        this.synthBuffers.set(anchor, { soft: softBuf, forte: forteBuf });
+      }
+
+      const irBuf = ctx.createBuffer(2, pcmBank.soundboardIrL.length, sr);
+      irBuf.getChannelData(0).set(pcmBank.soundboardIrL);
+      irBuf.getChannelData(1).set(pcmBank.soundboardIrR);
+
+      this.bodyConvolver = ctx.createConvolver();
+      this.bodyConvolver.normalize = false;
+      this.bodyConvolver.buffer = irBuf;
+
+      this.bodyWetGain = ctx.createGain();
+      this.bodyWetGain.gain.value = 0.28;
     }
-
-    const irBuf = ctx.createBuffer(2, pcmBank.soundboardIrL.length, sr);
-    irBuf.getChannelData(0).set(pcmBank.soundboardIrL);
-    irBuf.getChannelData(1).set(pcmBank.soundboardIrR);
 
     this.inputBus = ctx.createGain();
     this.inputBus.gain.value = 1;
 
     this.dryGain = ctx.createGain();
-    this.dryGain.gain.value = 0.86;
+    this.dryGain.gain.value = this.usingSamples ? 1.0 : 0.86;
 
-    this.bodyConvolver = ctx.createConvolver();
-    this.bodyConvolver.normalize = false;
-    this.bodyConvolver.buffer = irBuf;
+    // Warm, full concert-hall grand piano mastering EQ
+    this.warmthLowShelf = ctx.createBiquadFilter();
+    this.warmthLowShelf.type = 'lowshelf';
+    this.warmthLowShelf.frequency.value = 135;
+    this.warmthLowShelf.gain.value = this.usingSamples ? 2.6 : 2.0;
 
-    this.bodyWetGain = ctx.createGain();
-    this.bodyWetGain.gain.value = 0.28;
+    this.bodyPresence = ctx.createBiquadFilter();
+    this.bodyPresence.type = 'peaking';
+    this.bodyPresence.frequency.value = 285;
+    this.bodyPresence.Q.value = 0.75;
+    this.bodyPresence.gain.value = this.usingSamples ? 1.5 : 0.5;
 
-    this.bodyLowShelf = ctx.createBiquadFilter();
-    this.bodyLowShelf.type = 'lowshelf';
-    this.bodyLowShelf.frequency.value = 135;
-    this.bodyLowShelf.gain.value = 1.4;
+    this.singingPresence = ctx.createBiquadFilter();
+    this.singingPresence.type = 'peaking';
+    this.singingPresence.frequency.value = 2500;
+    this.singingPresence.Q.value = 0.7;
+    this.singingPresence.gain.value = this.usingSamples ? 1.6 : 0.8;
 
-    this.bodyMudDip = ctx.createBiquadFilter();
-    this.bodyMudDip.type = 'peaking';
-    this.bodyMudDip.frequency.value = 350;
-    this.bodyMudDip.Q.value = 1.1;
-    this.bodyMudDip.gain.value = -1.6;
-
-    this.bodyAirFilter = ctx.createBiquadFilter();
-    this.bodyAirFilter.type = 'lowpass';
-    this.bodyAirFilter.frequency.value = 9500;
-    this.bodyAirFilter.Q.value = 0.55;
+    this.airShelf = ctx.createBiquadFilter();
+    this.airShelf.type = 'highshelf';
+    this.airShelf.frequency.value = 6200;
+    this.airShelf.gain.value = this.usingSamples ? 1.2 : -1.0;
 
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -10;
-    this.compressor.knee.value = 14;
-    this.compressor.ratio.value = 3.2;
-    this.compressor.attack.value = 0.005;
-    this.compressor.release.value = 0.18;
+    this.compressor.threshold.value = -13;
+    this.compressor.knee.value = 16;
+    this.compressor.ratio.value = 2.8;
+    this.compressor.attack.value = 0.007;
+    this.compressor.release.value = 0.22;
+
+    this.makeupGain = ctx.createGain();
+    this.makeupGain.gain.value = this.usingSamples ? 1.65 : 1.15;
 
     this.outputGain = new Tone.Gain(1).connect(destination);
 
     this.inputBus.connect(this.dryGain);
-    this.dryGain.connect(this.bodyLowShelf);
-    this.inputBus.connect(this.bodyConvolver);
-    this.bodyConvolver.connect(this.bodyWetGain);
-    this.bodyWetGain.connect(this.bodyLowShelf);
+    this.dryGain.connect(this.warmthLowShelf);
+    if (this.bodyConvolver && this.bodyWetGain) {
+      this.inputBus.connect(this.bodyConvolver);
+      this.bodyConvolver.connect(this.bodyWetGain);
+      this.bodyWetGain.connect(this.warmthLowShelf);
+    }
 
-    this.bodyLowShelf.connect(this.bodyMudDip);
-    this.bodyMudDip.connect(this.bodyAirFilter);
-    this.bodyAirFilter.connect(this.compressor);
-    Tone.connect(this.compressor, this.outputGain);
+    this.warmthLowShelf.connect(this.bodyPresence);
+    this.bodyPresence.connect(this.singingPresence);
+    this.singingPresence.connect(this.airShelf);
+    this.airShelf.connect(this.compressor);
+    this.compressor.connect(this.makeupGain);
+    Tone.connect(this.makeupGain, this.outputGain);
   }
 
   triggerAttackRelease(
@@ -414,12 +552,12 @@ export class ConcertGrandInstrument {
     if (this.disposed) return;
     const prevHeld = this.heldLiveVoices.get(midi);
     if (prevHeld) {
-      this.dampVoice(prevHeld, time, 0.022);
+      this.dampVoice(prevHeld, time, 0.03);
       this.heldLiveVoices.delete(midi);
     }
     const prevSustained = this.sustainedLiveVoices.get(midi);
     if (prevSustained) {
-      this.dampVoice(prevSustained, time, 0.022);
+      this.dampVoice(prevSustained, time, 0.03);
       this.sustainedLiveVoices.delete(midi);
     }
 
@@ -456,7 +594,7 @@ export class ConcertGrandInstrument {
     this.heldLiveVoices.clear();
     this.sustainedLiveVoices.clear();
     for (const voice of [...this.activeVoices]) {
-      this.dampVoice(voice, time, 0.035);
+      this.dampVoice(voice, time, 0.045);
     }
   }
 
@@ -473,12 +611,14 @@ export class ConcertGrandInstrument {
     try {
       this.inputBus.disconnect();
       this.dryGain.disconnect();
-      this.bodyConvolver.disconnect();
-      this.bodyWetGain.disconnect();
-      this.bodyLowShelf.disconnect();
-      this.bodyMudDip.disconnect();
-      this.bodyAirFilter.disconnect();
+      this.bodyConvolver?.disconnect();
+      this.bodyWetGain?.disconnect();
+      this.warmthLowShelf.disconnect();
+      this.bodyPresence.disconnect();
+      this.singingPresence.disconnect();
+      this.airShelf.disconnect();
       this.compressor.disconnect();
+      this.makeupGain.disconnect();
     } catch {
       // Ignore disconnect errors on torn-down audio contexts
     }
@@ -487,10 +627,10 @@ export class ConcertGrandInstrument {
 
   private getDamperReleaseSec(midi: number): number {
     // Top treble keys (above F#6) on a concert grand have no dampers and ring naturally
-    if (midi >= 90) return 0.72;
-    if (midi < 42) return 0.11;
-    if (midi < 72) return 0.075;
-    return 0.055;
+    if (midi >= 90) return 0.9;
+    if (midi < 42) return 0.22;
+    if (midi < 72) return 0.17;
+    return 0.14;
   }
 
   private spawnVoice(
@@ -500,28 +640,46 @@ export class ConcertGrandInstrument {
     durationSec: number | null,
   ): ActiveVoice | null {
     const ctx = Tone.getContext();
-    const safeVel = clamp(velocity, 0.03, 1);
+    const safeVel = clamp(velocity, 0.04, 1);
     const clampedMidi = clamp(midi, 12, 116);
-    const anchorMidi = findNearestAnchorMidi(clampedMidi);
-    const pair = this.audioBuffers.get(anchorMidi);
-    if (!pair) return null;
+    const normPitch = clamp((clampedMidi - 21) / 87, 0, 1);
+
+    let buffer: AudioBuffer | undefined;
+    let anchorMidi: number;
+    let gainLevel: number;
+    let cutoffHz: number;
+    let pan: number;
+
+    const f0 = midiToFreq(clampedMidi);
+
+    if (this.usingSamples) {
+      anchorMidi = findNearestInList(clampedMidi, SALAMANDER_ANCHOR_MIDIS);
+      buffer = this.sampleBuffers.get(anchorMidi);
+      // Compensate natural mid/treble attenuation in Salamander recordings so melodies sing warmly
+      const registerCompensation = 1.15 + 1.05 * Math.pow(normPitch, 0.72);
+      gainLevel = 1.05 * Math.pow(safeVel, 1.25) * registerCompensation;
+      // Soft notes stay velvety warm; mf/ff open completely to full acoustic spectrum
+      cutoffHz = safeVel >= 0.65 ? 18500 : clamp(f0 * (3.6 + safeVel * 16), 750, 16500);
+      // Preserve real stereo room mics with subtle left-bass to right-treble tilt
+      pan = clamp(normPitch * 0.36 - 0.18, -0.2, 0.2);
+    } else {
+      anchorMidi = findNearestInList(clampedMidi, ANCHOR_MIDIS);
+      const pair = this.synthBuffers.get(anchorMidi);
+      if (pair) {
+        buffer = safeVel >= 0.48 ? pair.forte : pair.soft;
+      }
+      gainLevel = 0.98 * Math.pow(safeVel, 1.32);
+      cutoffHz = clamp(f0 * (2.2 + Math.pow(safeVel, 1.15) * 14.5), 420, 13500);
+      pan = clamp(normPitch * 0.72 - 0.36, -0.38, 0.38);
+    }
+
+    if (!buffer) return null;
 
     if (this.activeVoices.length >= this.maxPolyphony) {
       this.stealVoice(startTime);
     }
 
-    const useForte = safeVel >= 0.48;
-    const buffer = useForte ? pair.forte : pair.soft;
     const pitchRatio = Math.pow(2, (midi - anchorMidi) / 12);
-
-    const f0 = midiToFreq(clampedMidi);
-    const cutoffHz = clamp(
-      f0 * (2.2 + Math.pow(safeVel, 1.15) * 14.5),
-      420,
-      13500,
-    );
-    const gainLevel = 0.98 * Math.pow(safeVel, 1.32);
-    const pan = clamp(((clampedMidi - 21) / 87) * 0.72 - 0.36, -0.38, 0.38);
 
     const source = ctx.createBufferSource();
     source.buffer = buffer;
@@ -529,7 +687,7 @@ export class ConcertGrandInstrument {
 
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.Q.value = 0.65;
+    filter.Q.value = 0.55;
     filter.frequency.value = cutoffHz;
 
     const gain = ctx.createGain();
@@ -558,17 +716,16 @@ export class ConcertGrandInstrument {
 
     const maxPlaySec = buffer.duration / pitchRatio;
     if (durationSec !== null) {
-      // Undamped treble keys (>= MIDI 90) always ring gently past short staccato key-offs
-      const effectiveHold = midi >= 90 ? Math.max(durationSec, 0.7) : Math.max(0.035, durationSec);
+      const effectiveHold = midi >= 90 ? Math.max(durationSec, 0.85) : Math.max(0.04, durationSec);
       const damperSec = this.getDamperReleaseSec(midi);
       const releaseAt = startTime + effectiveHold;
-      const stopAt = Math.min(startTime + maxPlaySec, releaseAt + damperSec + 0.012);
+      const stopAt = Math.min(startTime + maxPlaySec, releaseAt + damperSec + 0.015);
 
       voice.releaseScheduledAt = releaseAt;
       if (releaseAt < startTime + maxPlaySec - 0.01) {
         gain.gain.setValueAtTime(gainLevel, releaseAt);
         gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt + damperSec);
-        gain.gain.linearRampToValueAtTime(0, releaseAt + damperSec + 0.005);
+        gain.gain.linearRampToValueAtTime(0, releaseAt + damperSec + 0.006);
       }
       source.start(startTime);
       source.stop(stopAt);
@@ -602,8 +759,8 @@ export class ConcertGrandInstrument {
         param.setValueAtTime(Math.max(0.0001, voice.peakGain * 0.7), atTime);
       }
       param.exponentialRampToValueAtTime(0.0001, atTime + releaseSec);
-      param.linearRampToValueAtTime(0, atTime + releaseSec + 0.006);
-      voice.source.stop(atTime + releaseSec + 0.01);
+      param.linearRampToValueAtTime(0, atTime + releaseSec + 0.008);
+      voice.source.stop(atTime + releaseSec + 0.014);
     } catch {
       this.cleanupVoice(voice);
     }
@@ -622,7 +779,7 @@ export class ConcertGrandInstrument {
     if (!victim) return;
     this.heldLiveVoices.delete(victim.midi);
     this.sustainedLiveVoices.delete(victim.midi);
-    this.dampVoice(victim, atTime, 0.018);
+    this.dampVoice(victim, atTime, 0.024);
     this.activeVoices.splice(victimIdx, 1);
   }
 

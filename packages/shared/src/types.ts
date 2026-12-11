@@ -97,6 +97,7 @@ export const PianoConfigSchema = z.object({
   whiteKeyColor: z.string(),
   blackKeyColor: z.string(),
   accentGlowColor: z.string(),
+  leftHandAccentGlowColor: z.string().default('#22D3EE'),
   keyPressGlow: z.boolean().default(false),
   keyPressGlow2D: z.boolean().default(true),
   keyGlowIntensity: z.number().min(0).max(3),
@@ -134,12 +135,25 @@ export const FallingNotesConfigSchema = z.object({
   backgroundOpacity: z.number().min(0).max(1).default(1),
   borderWidth: z.number().min(0).max(8).default(1.5),
   borderRadius: z.number().min(0).max(24).default(0),
+  whiteKeyBorderRadius: z.number().min(0).max(24).optional(),
+  blackKeyBorderRadius: z.number().min(0).max(24).optional(),
   borderColorMode: z.enum(['note', 'custom']).default('custom'),
   borderColor: z.string().default('#FFFFFF'),
   borderOpacity: z.number().min(0).max(1).default(0.35),
   showBeatGrid: z.boolean(),
 });
 export type FallingNotesConfig = z.infer<typeof FallingNotesConfigSchema>;
+
+/** Resolves effective white and black key border radii with legacy `borderRadius` fallback. */
+export function resolveKeyBorderRadii(
+  notes: Pick<FallingNotesConfig, 'borderRadius' | 'whiteKeyBorderRadius' | 'blackKeyBorderRadius'>,
+): { white: number; black: number } {
+  const legacy = notes.borderRadius ?? 0;
+  return {
+    white: notes.whiteKeyBorderRadius ?? legacy,
+    black: notes.blackKeyBorderRadius ?? legacy,
+  };
+}
 
 export const CameraProjectionSchema = z.enum(['perspective', 'orthographic', '2d']);
 export type CameraProjection = z.infer<typeof CameraProjectionSchema>;

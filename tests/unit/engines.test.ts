@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AudioEngineConfigSchema,
@@ -7,6 +9,7 @@ import {
   PianoConfigSchema,
   buildDemoMidiBytes,
   repairMidiTextEncoding,
+  resolveKeyBorderRadii,
   resolveSustainedAudioNotes,
   type ParsedMidi,
 } from '@noteloo/shared';
@@ -45,11 +48,16 @@ import {
   computeKeyPressAngle,
   createRoundedNoteGeometry,
   resolve3DNotePlacement,
+  resolvePressedKeyColor,
   resolveStudioFallingNoteTopY,
 } from '@noteloo/visual-engine';
 import { evaluateKeyframesAtTime, useStudioStore, createBlankLocalProject } from '@noteloo/editor-core';
 import { estimateExportSizeMb, resolveExportDimensions } from '@noteloo/render-engine';
-import { CONCERT_GRAND_ANCHOR_MIDIS, getConcertGrandPcmBank } from '@noteloo/audio-engine';
+import {
+  CONCERT_GRAND_ANCHOR_MIDIS,
+  SALAMANDER_SAMPLE_MAP,
+  getConcertGrandPcmBank,
+} from '@noteloo/audio-engine';
 
 describe('MIDI Engine & 88-Key Layout', () => {
   it('generates exact 88 piano keys (A0..C8) and 61 piano keys (C2..C7)', () => {
@@ -113,6 +121,7 @@ describe('MIDI Engine & 88-Key Layout', () => {
             startTime: 0,
             endTime: 10,
             color: '#8B5CF6',
+            payload: {},
           },
         ],
       },
@@ -396,6 +405,8 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
       backgroundOpacity: 0.4,
       borderWidth: 3,
       borderRadius: 8,
+      whiteKeyBorderRadius: 10,
+      blackKeyBorderRadius: 4,
       borderColorMode: 'note',
       borderColor: '#FFFFFF',
       borderOpacity: 0.9,
@@ -406,23 +417,43 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(parsed.backgroundOpacity).toBe(0.4);
     expect(parsed.borderWidth).toBe(3);
     expect(parsed.borderRadius).toBe(8);
+    expect(parsed.whiteKeyBorderRadius).toBe(10);
+    expect(parsed.blackKeyBorderRadius).toBe(4);
     expect(parsed.borderColorMode).toBe('note');
     expect(parsed.noteThickness).toBe(0.3);
 
     expect(DEFAULT_SCENE_CONFIG.notes.borderRadius).toBe(0);
+    expect(DEFAULT_SCENE_CONFIG.notes.whiteKeyBorderRadius).toBe(0);
+    expect(DEFAULT_SCENE_CONFIG.notes.blackKeyBorderRadius).toBe(0);
+    expect(resolveKeyBorderRadii({ borderRadius: 7 })).toEqual({ white: 7, black: 7 });
+    expect(
+      resolveKeyBorderRadii({
+        borderRadius: 7,
+        whiteKeyBorderRadius: 12,
+        blackKeyBorderRadius: 3,
+      }),
+    ).toEqual({ white: 12, black: 3 });
     expect(() =>
       FallingNotesConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.notes, borderRadius: -1 }),
     ).toThrow();
     expect(() =>
       FallingNotesConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.notes, borderRadius: 25 }),
     ).toThrow();
+    expect(() =>
+      FallingNotesConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.notes, whiteKeyBorderRadius: -1 }),
+    ).toThrow();
+    expect(() =>
+      FallingNotesConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.notes, blackKeyBorderRadius: 25 }),
+    ).toThrow();
 
     const proj = createBlankLocalProject('u-rounded');
     useStudioStore.getState().loadProject(proj);
-    useStudioStore.getState().updateNotes({ borderRadius: 12 });
-    expect(useStudioStore.getState().project?.scene.notes.borderRadius).toBe(12);
+    useStudioStore.getState().updateNotes({ whiteKeyBorderRadius: 12, blackKeyBorderRadius: 5 });
+    expect(useStudioStore.getState().project?.scene.notes.whiteKeyBorderRadius).toBe(12);
+    expect(useStudioStore.getState().project?.scene.notes.blackKeyBorderRadius).toBe(5);
     useStudioStore.getState().undo();
-    expect(useStudioStore.getState().project?.scene.notes.borderRadius).toBe(0);
+    expect(useStudioStore.getState().project?.scene.notes.whiteKeyBorderRadius).toBe(0);
+    expect(useStudioStore.getState().project?.scene.notes.blackKeyBorderRadius).toBe(0);
 
     const geo = createRoundedNoteGeometry(6);
     const posAttr = geo.getAttribute('position');
@@ -436,7 +467,9 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     for (let i = 0; i < idx!.count; i++) {
       expect(idx!.getX(i)).toBeLessThan(posAttr.count);
     }
-    expect(NOTE_RECT_VERTEX).toContain('uBorderRadius');
+    expect(NOTE_RECT_VERTEX).toContain('uWhiteKeyBorderRadius');
+    expect(NOTE_RECT_VERTEX).toContain('uBlackKeyBorderRadius');
+    expect(NOTE_RECT_VERTEX).toContain('aNoteNotch.w');
     expect(NOTE_RECT_FRAGMENT).toContain('vRadius');
     geo.dispose();
   });
@@ -877,6 +910,149 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(irNonFinite).toBe(0);
     expect(irDiff).toBeGreaterThan(0.1);
     expect(irEnergy * 0.5).toBeCloseTo(1, 1);
+
+    // Verify all 30 Salamander Concert Grand MP3 sample assets exist in apps/web/public
+    expect(SALAMANDER_SAMPLE_MAP).toHaveLength(30);
+    for (const entry of SALAMANDER_SAMPLE_MAP) {
+      const samplePath = resolve(
+        process.cwd(),
+        'apps/web/public/samples/concert-grand',
+        entry.file,
+      );
+      expect(existsSync(samplePath)).toBe(true);
+    }
+  });
+
+  it('supports distinct left and right hand pressed key colors across schema, scheduler, and store', () => {
+    expect(DEFAULT_SCENE_CONFIG.piano.leftHandAccentGlowColor).toBe('#22D3EE');
+
+    const parsedWithoutLeft = PianoConfigSchema.parse({
+      model: 'concert-grand',
+      bodyColor: '#FFFFFF',
+      whiteKeyColor: '#F4F4F5',
+      blackKeyColor: '#18181B',
+      accentGlowColor: '#8B5CF6',
+      keyGlowIntensity: 1.4,
+      keyTravelDepth: 0.16,
+      roughness: 0.22,
+      metalness: 0.45,
+      showKeyLabels: false,
+      reflectivity: 0.7,
+    });
+    expect(parsedWithoutLeft.leftHandAccentGlowColor).toBe('#22D3EE');
+
+    const customPiano = PianoConfigSchema.parse({
+      ...DEFAULT_SCENE_CONFIG.piano,
+      leftHandAccentGlowColor: '#10B981',
+      accentGlowColor: '#EC4899',
+    });
+    expect(resolvePressedKeyColor(customPiano, 'left')).toBe('#10B981');
+    expect(resolvePressedKeyColor(customPiano, 'right')).toBe('#EC4899');
+    expect(
+      resolvePressedKeyColor({ accentGlowColor: '#EC4899' }, 'left', '#F59E0B'),
+    ).toBe('#F59E0B');
+
+    const midi: ParsedMidi = {
+      id: 'hand-press-test',
+      fileName: 'hand-press-test.mid',
+      name: 'Hand Press Test',
+      duration: 2,
+      ppq: 480,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tempos: [{ time: 0, ticks: 0, bpm: 120 }],
+      tracks: [
+        {
+          index: 0,
+          name: 'Left Track',
+          instrument: 'Piano',
+          channel: 0,
+          noteCount: 2,
+          color: '#22D3EE',
+          muted: false,
+          solo: false,
+          visible: true,
+          hand: 'left',
+          notes: [
+            {
+              id: 'l-high',
+              midi: 72, // C5 explicitly assigned to left hand
+              name: 'C5',
+              time: 0.2,
+              duration: 0.6,
+              velocity: 0.8,
+              ticks: 192,
+              durationTicks: 576,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'left',
+            },
+            {
+              id: 'r-low',
+              midi: 48, // C3 explicitly assigned to right hand
+              name: 'C3',
+              time: 0.2,
+              duration: 0.6,
+              velocity: 0.75,
+              ticks: 192,
+              durationTicks: 576,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'right',
+            },
+          ],
+          sustainEvents: [],
+        },
+        {
+          index: 1,
+          name: 'Both Track',
+          instrument: 'Piano',
+          channel: 0,
+          noteCount: 1,
+          color: '#8B5CF6',
+          muted: false,
+          solo: false,
+          visible: true,
+          hand: 'both',
+          notes: [
+            {
+              id: 'b-low',
+              midi: 55, // G3 with 'both' falls back to < 60 => left
+              name: 'G3',
+              time: 0.2,
+              duration: 0.6,
+              velocity: 0.7,
+              ticks: 192,
+              durationTicks: 576,
+              trackIndex: 1,
+              channel: 0,
+              hand: 'both',
+            },
+          ],
+          sustainEvents: [],
+        },
+      ],
+      totalNotes: 3,
+      minPitch: 48,
+      maxPitch: 72,
+    };
+
+    const index = buildMidiIndex(midi);
+    const visible: typeof midi.tracks[0]['notes'] = [];
+    const activeVels = new Float32Array(88);
+    const activeHands = new Uint8Array(88);
+    queryVisibleNotes(index, 0.4, 2.0, 0.2, visible, activeVels, activeHands);
+
+    expect(activeHands[72 - 21]).toBe(1); // left
+    expect(activeHands[48 - 21]).toBe(2); // right
+    expect(activeHands[55 - 21]).toBe(1); // left fallback (< 60)
+
+    const proj = createBlankLocalProject('u-left-press');
+    useStudioStore.getState().loadProject(proj);
+    useStudioStore.getState().updatePiano({ leftHandAccentGlowColor: '#14B8A6' });
+    expect(useStudioStore.getState().project?.scene.piano.leftHandAccentGlowColor).toBe('#14B8A6');
+    useStudioStore.getState().undo();
+    expect(useStudioStore.getState().project?.scene.piano.leftHandAccentGlowColor).toBe('#22D3EE');
   });
 });
 

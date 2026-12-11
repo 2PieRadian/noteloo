@@ -1,10 +1,11 @@
 import React from 'react';
 import { useStudioStore } from '@noteloo/editor-core';
-import type {
-  AudioEngineConfig,
-  EffectDirection,
-  PianoKeyFinish,
-  StudioSelection,
+import {
+  resolveKeyBorderRadii,
+  type AudioEngineConfig,
+  type EffectDirection,
+  type PianoKeyFinish,
+  type StudioSelection,
 } from '@noteloo/shared';
 import {
   Button,
@@ -212,7 +213,12 @@ export function StudioRightPanel(): React.JSX.Element {
                 />
               </div>
               <ColorRow
-                label="Key Press Glow"
+                label="Left Hand Pressed Keys"
+                value={scene.piano.leftHandAccentGlowColor ?? '#22D3EE'}
+                onChange={(v) => updatePiano({ leftHandAccentGlowColor: v })}
+              />
+              <ColorRow
+                label="Right Hand Pressed Keys"
                 value={scene.piano.accentGlowColor}
                 onChange={(v) => updatePiano({ accentGlowColor: v })}
               />
@@ -386,30 +392,54 @@ export function StudioRightPanel(): React.JSX.Element {
                 <Label className="text-[11px] uppercase tracking-wider text-[#A1A1AA]">
                   Borders
                 </Label>
-                <div className="flex items-center justify-between">
-                  <Label>Rounded Borders</Label>
-                  <Switch
-                    checked={(scene.notes.borderRadius ?? 0) > 0}
-                    onCheckedChange={(v) =>
-                      updateNotes({
-                        borderRadius: v
-                          ? (scene.notes.borderRadius ?? 0) > 0
-                            ? scene.notes.borderRadius
-                            : 6
-                          : 0,
-                      })
-                    }
-                  />
-                </div>
-                <SliderRow
-                  label="Border Radius"
-                  value={scene.notes.borderRadius ?? 0}
-                  min={0}
-                  max={24}
-                  step={0.5}
-                  suffix="px"
-                  onChange={(v) => updateNotes({ borderRadius: v })}
-                />
+                {(() => {
+                  const keyRadii = resolveKeyBorderRadii(scene.notes);
+                  const hasRoundedBorders = keyRadii.white > 0 || keyRadii.black > 0;
+                  return (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <Label>Rounded Borders</Label>
+                        <Switch
+                          checked={hasRoundedBorders}
+                          onCheckedChange={(v) =>
+                            updateNotes(
+                              v
+                                ? {
+                                    whiteKeyBorderRadius:
+                                      keyRadii.white > 0 ? keyRadii.white : 6,
+                                    blackKeyBorderRadius:
+                                      keyRadii.black > 0 ? keyRadii.black : 6,
+                                  }
+                                : {
+                                    borderRadius: 0,
+                                    whiteKeyBorderRadius: 0,
+                                    blackKeyBorderRadius: 0,
+                                  },
+                            )
+                          }
+                        />
+                      </div>
+                      <SliderRow
+                        label="White Key Border Radius"
+                        value={keyRadii.white}
+                        min={0}
+                        max={24}
+                        step={0.5}
+                        suffix="px"
+                        onChange={(v) => updateNotes({ whiteKeyBorderRadius: v })}
+                      />
+                      <SliderRow
+                        label="Black Key Border Radius"
+                        value={keyRadii.black}
+                        min={0}
+                        max={24}
+                        step={0.5}
+                        suffix="px"
+                        onChange={(v) => updateNotes({ blackKeyBorderRadius: v })}
+                      />
+                    </>
+                  );
+                })()}
                 <SliderRow
                   label="Border Width"
                   value={scene.notes.borderWidth ?? 1.5}

@@ -74,9 +74,11 @@ export function queryVisibleNotes(
   pastTailSec: number,
   outVisible: MidiNote[],
   outActiveKeyVelocities: Float32Array,
+  outActiveKeyHands?: Uint8Array,
 ): void {
   outVisible.length = 0;
   outActiveKeyVelocities.fill(0);
+  outActiveKeyHands?.fill(0);
 
   const { notes, maxNoteDuration } = index;
   if (notes.length === 0) return;
@@ -96,6 +98,16 @@ export function queryVisibleNotes(
         if (keyOffset >= 0 && keyOffset < 88) {
           if (n.velocity > outActiveKeyVelocities[keyOffset]!) {
             outActiveKeyVelocities[keyOffset] = n.velocity;
+            if (outActiveKeyHands) {
+              const rawHand = n.hand ?? index.trackByIndex.get(n.trackIndex)?.hand;
+              const hand =
+                rawHand === 'left' || rawHand === 'right'
+                  ? rawHand
+                  : n.midi < 60
+                    ? 'left'
+                    : 'right';
+              outActiveKeyHands[keyOffset] = hand === 'left' ? 1 : 2;
+            }
           }
         }
       }

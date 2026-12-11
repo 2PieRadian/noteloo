@@ -5,12 +5,19 @@ import {
   type ParsedMidi,
 } from '@noteloo/shared';
 import * as Tone from 'tone';
-import { ConcertGrandInstrument } from './concertGrand.js';
+import {
+  ConcertGrandInstrument,
+  prepareConcertGrandSamples,
+  preloadConcertGrandSamples,
+} from './concertGrand.js';
 
 export {
   CONCERT_GRAND_ANCHOR_MIDIS,
   ConcertGrandInstrument,
+  SALAMANDER_SAMPLE_MAP,
   getConcertGrandPcmBank,
+  prepareConcertGrandSamples,
+  preloadConcertGrandSamples,
 } from './concertGrand.js';
 
 export function midiNumberToFrequency(midi: number): number {
@@ -68,6 +75,9 @@ export class PianoAudioEngine {
   async ensureStarted(config: AudioEngineConfig): Promise<void> {
     if (this.initialized) {
       this.applyConfig(config);
+      if (config.preset === 'concert-grand') {
+        await this.upgradeGrandSamplesIfNeeded();
+      }
       return;
     }
     if (this.startPromise) {
@@ -77,11 +87,14 @@ export class PianoAudioEngine {
     }
 
     this.startPromise = (async () => {
+      const samplePrep =
+        config.preset === 'concert-grand' ? prepareConcertGrandSamples() : Promise.resolve(false);
       await Tone.start();
+      await samplePrep;
       if (this.initialized) return;
 
       this.gain = new Tone.Gain(config.masterVolume).toDestination();
-      this.reverb = new Tone.Reverb({ decay: 2.6, wet: config.reverbWet }).connect(this.gain);
+      this.reverb = new Tone.Reverb({ decay: 2.8, wet: config.reverbWet }).connect(this.gain);
       await this.reverb.ready;
       this.eq = new Tone.EQ3({
         low: config.eqLow,
@@ -99,6 +112,31 @@ export class PianoAudioEngine {
     } finally {
       this.startPromise = null;
     }
+  }
+
+  private async upgradeGrandSamplesIfNeeded(): Promise<void> {
+    const loaded = await prepareConcertGrandSamples();
+    if (
+      loaded &&
+      this.initialized &&
+      this.currentPreset === 'concert-grand' &&
+      this.eq &&
+      this.grandPiano &&
+      !this.isPlaying
+    ) {
+      // Rebuild once if previous instrument was created before samples finished decoding
+      if (!this.grandPianoUsesSamples()) {
+        this.disposeActiveInstrument();
+        this.mountInstrument('concert-grand');
+      }
+    }
+  }
+
+  private grandPianoUsesSamples(): boolean {
+    return Boolean(
+      this.grandPiano &&
+        (this.grandPiano as unknown as { usingSamples?: boolean }).usingSamples === true,
+    );
   }
 
   private mountInstrument(preset: AudioEngineConfig['preset']): void {
@@ -131,7 +169,12 @@ export class PianoAudioEngine {
 
   applyConfig(config: AudioEngineConfig): void {
     this.playbackRate = config.playbackRate;
-    if (!this.initialized) return;
+    if (!this.initialized) {
+      if (config.preset === 'concert-grand') {
+        preloadConcertGrandSamples();
+      }
+      return;
+    }
 
     if (this.gain) {
       this.gain.gain.rampTo(config.masterVolume, 0.04);
@@ -146,6 +189,9 @@ export class PianoAudioEngine {
     if (config.preset !== this.currentPreset && this.eq) {
       this.disposeActiveInstrument();
       this.mountInstrument(config.preset);
+      if (config.preset === 'concert-grand') {
+        void this.upgradeGrandSamplesIfNeeded();
+      }
     }
   }
 
@@ -307,8 +353,11 @@ export async function renderMidiToAudioBuffer(
 
   const toneBuf = await Tone.Offline(
     async () => {
+      if (config.preset === 'concert-grand') {
+        await prepareConcertGrandSamples();
+      }
       const gain = new Tone.Gain(config.masterVolume).toDestination();
-      const reverb = new Tone.Reverb({ decay: 2.4, wet: config.reverbWet }).connect(gain);
+      const reverb = new Tone.Reverb({ decay: 2.8, wet: config.reverbWet }).connect(gain);
       await reverb.generate();
       const eq = new Tone.EQ3({ low: config.eqLow, mid: 0, high: config.eqHigh }).connect(reverb);
 
