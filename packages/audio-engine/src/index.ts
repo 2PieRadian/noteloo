@@ -1,4 +1,9 @@
-import type { AudioEngineConfig, MidiNote, ParsedMidi } from '@noteloo/shared';
+import {
+  resolveSustainedAudioNotes,
+  type AudioEngineConfig,
+  type AudioPlayableNote,
+  type ParsedMidi,
+} from '@noteloo/shared';
 import * as Tone from 'tone';
 
 export function midiNumberToFrequency(midi: number): number {
@@ -55,7 +60,7 @@ export class PianoAudioEngine {
   private anchorSongTime = 0;
   private playbackRate = 1;
   private scheduledNextIndex = 0;
-  private activeNotes: MidiNote[] = [];
+  private activeNotes: AudioPlayableNote[] = [];
   private sustainDown = false;
   private readonly sustainedFreqs = new Set<number>();
 
@@ -111,7 +116,7 @@ export class PianoAudioEngine {
     return this.anchorSongTime + (now - this.anchorAudioTime) * this.playbackRate;
   }
 
-  startPlayback(notes: MidiNote[], startSongTime: number, playbackRate: number): void {
+  startPlayback(notes: AudioPlayableNote[], startSongTime: number, playbackRate: number): void {
     this.activeNotes = notes;
     this.playbackRate = playbackRate;
     this.anchorSongTime = startSongTime;
@@ -128,7 +133,7 @@ export class PianoAudioEngine {
     return pos;
   }
 
-  seek(songTime: number, notes: MidiNote[]): void {
+  seek(songTime: number, notes: AudioPlayableNote[]): void {
     this.anchorSongTime = songTime;
     this.anchorAudioTime = Tone.getContext().currentTime;
     this.synth?.releaseAll();
@@ -158,7 +163,8 @@ export class PianoAudioEngine {
       if (note.time > horizonSong) break;
       const deltaSong = Math.max(0, note.time - songNow);
       const triggerAudioTime = nowAudio + deltaSong / this.playbackRate;
-      const durAudio = Math.max(0.04, note.duration / this.playbackRate);
+      const effectiveDuration = note.audioDuration ?? note.duration;
+      const durAudio = Math.max(0.04, effectiveDuration / this.playbackRate);
       const freq = midiNumberToFrequency(note.midi);
       this.synth.triggerAttackRelease(freq, durAudio, triggerAudioTime, note.velocity);
       this.scheduledNextIndex += 1;
@@ -210,7 +216,7 @@ export class PianoAudioEngine {
     this.initialized = false;
   }
 
-  private findStartIndex(notes: MidiNote[], songTime: number): number {
+  private findStartIndex(notes: AudioPlayableNote[], songTime: number): number {
     let lo = 0;
     let hi = notes.length;
     while (lo < hi) {
@@ -233,11 +239,10 @@ export async function renderMidiToAudioBuffer(
   sampleRate = 48000,
 ): Promise<AudioBuffer> {
   const duration = Math.max(0.5, endTime - startTime);
-  const hasSolo = midi.tracks.some((t) => t.solo);
-  const audibleNotes = midi.tracks
-    .filter((t) => t.visible && !t.muted && (!hasSolo || t.solo))
-    .flatMap((t) => t.notes)
-    .filter((n) => n.time + n.duration >= startTime && n.time <= endTime);
+  const audibleNotes = resolveSustainedAudioNotes(midi).filter((n) => {
+    const effectiveDur = n.audioDuration ?? n.duration;
+    return n.time + effectiveDur >= startTime && n.time <= endTime;
+  });
 
   const toneBuf = await Tone.Offline(
     async () => {
@@ -249,9 +254,12 @@ export async function renderMidiToAudioBuffer(
       synth.maxPolyphony = 48;
 
       for (const note of audibleNotes) {
+        const effectiveDur = note.audioDuration ?? note.duration;
+        const noteEnd = note.time + effectiveDur;
         const relTime = Math.max(0, note.time - startTime);
         if (relTime >= duration) continue;
-        const dur = Math.max(0.05, Math.min(note.duration, duration - relTime));
+        const remainingDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
+        const dur = Math.max(0.05, Math.min(remainingDur, duration - relTime));
         synth.triggerAttackRelease(
           midiNumberToFrequency(note.midi),
           dur,

@@ -6,6 +6,8 @@ import {
   FallingNotesConfigSchema,
   buildDemoMidiBytes,
   repairMidiTextEncoding,
+  resolveSustainedAudioNotes,
+  type ParsedMidi,
 } from '@noteloo/shared';
 import {
   MidiParseError,
@@ -146,7 +148,7 @@ describe('MIDI Engine & 88-Key Layout', () => {
 });
 
 describe('Live Web MIDI Input & Sustain Pedal', () => {
-  it('handles note-on, velocity-0 note-off, and sustain pedal release', () => {
+  it('emits physical note-off immediately on key release while emitting sustain pedal events for audio', () => {
     const mgr = new WebMidiManager();
     const events: LiveMidiNoteEvent[] = [];
     mgr.onMidiEvent((e) => events.push(e));
@@ -158,16 +160,133 @@ describe('Live Web MIDI Input & Sustain Pedal', () => {
     mgr.handleMidiMessage('dev1', mkMsg([0xb0, 64, 127], 10));
     // Note On C4 vel 100
     mgr.handleMidiMessage('dev1', mkMsg([0x90, 60, 100], 20));
-    // Physical Note Off while sustain is down (should hold!)
+    // Physical Note Off while sustain is down (key must release visually immediately!)
     mgr.handleMidiMessage('dev1', mkMsg([0x90, 60, 0], 30));
 
-    expect(events.filter((e) => e.type === 'note-off')).toHaveLength(0);
+    const noteOffsAfterRelease = events.filter((e) => e.type === 'note-off');
+    expect(noteOffsAfterRelease).toHaveLength(1);
+    expect(noteOffsAfterRelease[0]?.midi).toBe(60);
+    expect(noteOffsAfterRelease[0]?.timestamp).toBe(30);
 
-    // Sustain up -> releases held note
+    // Sustain up -> emits sustain=false without duplicate note-off
     mgr.handleMidiMessage('dev1', mkMsg([0xb0, 64, 0], 40));
-    const noteOffs = events.filter((e) => e.type === 'note-off');
-    expect(noteOffs).toHaveLength(1);
-    expect(noteOffs[0]?.midi).toBe(60);
+    const sustainEvents = events.filter((e) => e.type === 'sustain');
+    expect(sustainEvents.map((e) => e.sustainDown)).toEqual([true, false]);
+    expect(events.filter((e) => e.type === 'note-off')).toHaveLength(1);
+  });
+
+  it('keeps falling-note key-press visuals strictly to MIDI key duration while extending audio duration for sustain', () => {
+    const midi: ParsedMidi = {
+      id: 'sus-test',
+      fileName: 'sus.mid',
+      name: 'Sustain Separation Test',
+      duration: 4,
+      ppq: 480,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tempos: [{ time: 0, ticks: 0, bpm: 120 }],
+      totalNotes: 4,
+      minPitch: 60,
+      maxPitch: 67,
+      tracks: [
+        {
+          index: 0,
+          name: 'Piano',
+          instrument: 'Acoustic Grand Piano',
+          channel: 0,
+          noteCount: 4,
+          color: '#8B5CF6',
+          muted: false,
+          solo: false,
+          visible: true,
+          hand: 'right',
+          notes: [
+            // C4 pressed 0.1..0.3, sustained by pedal [0.0..2.0], re-struck at 1.2
+            {
+              id: 'n0',
+              midi: 60,
+              name: 'C4',
+              time: 0.1,
+              duration: 0.2,
+              velocity: 0.8,
+              ticks: 96,
+              durationTicks: 192,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'right',
+            },
+            // E4 pressed 0.2..0.4, sustained until pedal up at 2.0
+            {
+              id: 'n1',
+              midi: 64,
+              name: 'E4',
+              time: 0.2,
+              duration: 0.2,
+              velocity: 0.75,
+              ticks: 192,
+              durationTicks: 192,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'right',
+            },
+            // C4 re-struck 1.2..1.4 while pedal still down -> sustains to 2.0
+            {
+              id: 'n2',
+              midi: 60,
+              name: 'C4',
+              time: 1.2,
+              duration: 0.2,
+              velocity: 0.85,
+              ticks: 1152,
+              durationTicks: 192,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'right',
+            },
+            // G4 pressed 2.2..2.5 while pedal is up -> no sustain extension
+            {
+              id: 'n3',
+              midi: 67,
+              name: 'G4',
+              time: 2.2,
+              duration: 0.3,
+              velocity: 0.7,
+              ticks: 2112,
+              durationTicks: 288,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'right',
+            },
+          ],
+          sustainEvents: [
+            { time: 0.0, number: 64, value: 1.0, name: 'sustain' },
+            { time: 2.0, number: 64, value: 0.0, name: 'sustain' },
+          ],
+        },
+      ],
+    };
+
+    const index = buildMidiIndex(midi);
+
+    // Visual notes keep exact physical key-press duration
+    expect(index.notes.map((n) => n.duration)).toEqual([0.2, 0.2, 0.2, 0.3]);
+
+    // At t = 0.8 (after key release, while pedal is down), E4 and C4 are NOT pressed visually
+    const visible: typeof index.notes = [];
+    const activeVels = new Float32Array(88);
+    queryVisibleNotes(index, 0.8, 2.0, 0.1, visible, activeVels);
+    expect(activeVels[60 - 21]).toBe(0);
+    expect(activeVels[64 - 21]).toBe(0);
+
+    // Audio notes sustain across CC 64 hold (and clamp re-struck same pitch at 1.2)
+    const audioNotes = resolveSustainedAudioNotes(midi);
+    expect(audioNotes[0]?.audioDuration).toBeCloseTo(1.1, 4); // 0.1 -> 1.2 (next C4)
+    expect(audioNotes[1]?.audioDuration).toBeCloseTo(1.8, 4); // 0.2 -> 2.0 (pedal up)
+    expect(audioNotes[2]?.audioDuration).toBeCloseTo(0.8, 4); // 1.2 -> 2.0 (pedal up)
+    expect(audioNotes[3]?.audioDuration).toBeCloseTo(0.3, 4); // 2.2 -> 2.5 (pedal up, no extension)
+    expect(index.audioNotes.map((n) => n.audioDuration)).toEqual(
+      audioNotes.map((n) => n.audioDuration),
+    );
   });
 });
 

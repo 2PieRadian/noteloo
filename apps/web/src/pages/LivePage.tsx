@@ -10,6 +10,7 @@ import {
 } from '@noteloo/midi-engine';
 import {
   DEFAULT_SCENE_CONFIG,
+  type MidiControlEvent,
   type MidiNote,
   type ParsedMidi,
   type PianoModelType,
@@ -63,6 +64,8 @@ export function LivePage(): React.JSX.Element {
   const audioEngine = useMemo(() => new PianoAudioEngine(), []);
   const midiManager = useMemo(() => new WebMidiManager(), []);
   const liveVelocitiesRef = useRef(new Float32Array(88));
+  const physicallyHeldRef = useRef<Set<number>>(new Set());
+  const sustainActiveRef = useRef(false);
 
   const support = useMemo(() => checkWebMidiSupport(), []);
   const [devices, setDevices] = useState<MidiDeviceInfo[]>([]);
@@ -82,6 +85,7 @@ export function LivePage(): React.JSX.Element {
     new Map(),
   );
   const finishedNotesRef = useRef<MidiNote[]>([]);
+  const recordedSustainEventsRef = useRef<MidiControlEvent[]>([]);
   isRecordingRef.current = isRecording;
 
   const updateActiveNamesUi = () => {
@@ -94,22 +98,47 @@ export function LivePage(): React.JSX.Element {
     setActiveNoteNames(names);
   };
 
+  const closeRecordedNote = (midi: number, endSec: number) => {
+    const open = openRecordedNotesRef.current.get(midi);
+    if (!open) return;
+    const duration = Math.max(0.03, endSec - open.startSec);
+    finishedNotesRef.current.push({
+      id: `live-${finishedNotesRef.current.length}`,
+      midi,
+      name: midiToNoteName(midi),
+      time: Number(open.startSec.toFixed(4)),
+      duration: Number(duration.toFixed(4)),
+      velocity: open.velocity,
+      ticks: Math.round(open.startSec * 960),
+      durationTicks: Math.max(10, Math.round(duration * 960)),
+      trackIndex: 0,
+      channel: 0,
+      hand: midi < 60 ? 'left' : 'right',
+    });
+    openRecordedNotesRef.current.delete(midi);
+  };
+
   const triggerNoteOn = async (midi: number, velocity: number) => {
-    await audioEngine.ensureStarted(DEFAULT_SCENE_CONFIG.audio);
+    physicallyHeldRef.current.add(midi);
     const idx = midi - 21;
     if (idx >= 0 && idx < 88) {
       liveVelocitiesRef.current[idx] = velocity;
     }
-    audioEngine.noteOn(midi, velocity);
     updateActiveNamesUi();
 
     if (isRecordingRef.current) {
       const t = (performance.now() - recordStartPerfRef.current) / 1000;
       openRecordedNotesRef.current.set(midi, { startSec: Math.max(0, t), velocity });
     }
+
+    await audioEngine.ensureStarted(DEFAULT_SCENE_CONFIG.audio);
+    if (physicallyHeldRef.current.has(midi)) {
+      audioEngine.noteOn(midi, velocity);
+    }
   };
 
   const triggerNoteOff = (midi: number) => {
+    physicallyHeldRef.current.delete(midi);
     const idx = midi - 21;
     if (idx >= 0 && idx < 88) {
       liveVelocitiesRef.current[idx] = 0;
@@ -118,25 +147,8 @@ export function LivePage(): React.JSX.Element {
     updateActiveNamesUi();
 
     if (isRecordingRef.current) {
-      const open = openRecordedNotesRef.current.get(midi);
-      if (open) {
-        const endSec = (performance.now() - recordStartPerfRef.current) / 1000;
-        const duration = Math.max(0.08, endSec - open.startSec);
-        finishedNotesRef.current.push({
-          id: `live-${finishedNotesRef.current.length}`,
-          midi,
-          name: midiToNoteName(midi),
-          time: Number(open.startSec.toFixed(4)),
-          duration: Number(duration.toFixed(4)),
-          velocity: open.velocity,
-          ticks: Math.round(open.startSec * 960),
-          durationTicks: Math.max(10, Math.round(duration * 960)),
-          trackIndex: 0,
-          channel: 0,
-          hand: midi < 60 ? 'left' : 'right',
-        });
-        openRecordedNotesRef.current.delete(midi);
-      }
+      const endSec = (performance.now() - recordStartPerfRef.current) / 1000;
+      closeRecordedNote(midi, endSec);
     }
   };
 
@@ -199,8 +211,18 @@ export function LivePage(): React.JSX.Element {
         triggerNoteOff(ev.midi);
       } else if (ev.type === 'sustain') {
         const down = Boolean(ev.sustainDown);
+        sustainActiveRef.current = down;
         setSustainActive(down);
         audioEngine.setSustain(down);
+        if (isRecordingRef.current) {
+          const t = Math.max(0, (performance.now() - recordStartPerfRef.current) / 1000);
+          recordedSustainEventsRef.current.push({
+            time: Number(t.toFixed(4)),
+            number: 64,
+            value: Number(ev.velocity.toFixed(3)),
+            name: 'sustain',
+          });
+        }
       }
     });
 
@@ -264,12 +286,20 @@ export function LivePage(): React.JSX.Element {
     if (!isRecording) {
       finishedNotesRef.current = [];
       openRecordedNotesRef.current.clear();
+      recordedSustainEventsRef.current = sustainActiveRef.current
+        ? [{ time: 0, number: 64, value: 1, name: 'sustain' }]
+        : [];
       recordStartPerfRef.current = performance.now();
       setIsRecording(true);
       notifyToast('Live MIDI recording started', { variant: 'info' });
     } else {
+      const stopSec = Math.max(0, (performance.now() - recordStartPerfRef.current) / 1000);
+      for (const midi of Array.from(openRecordedNotesRef.current.keys())) {
+        closeRecordedNote(midi, stopSec);
+      }
       setIsRecording(false);
       const notes = [...finishedNotesRef.current].sort((a, b) => a.time - b.time);
+      const sustainEvents = [...recordedSustainEventsRef.current].sort((a, b) => a.time - b.time);
       if (notes.length === 0) {
         notifyToast('No notes recorded', {
           description: 'Play keys on your MIDI or on-screen keyboard while recording.',
@@ -279,7 +309,12 @@ export function LivePage(): React.JSX.Element {
       }
       const duration = Math.max(
         2,
-        Math.ceil(Math.max(...notes.map((n) => n.time + n.duration)) + 1),
+        Math.ceil(
+          Math.max(
+            ...notes.map((n) => n.time + n.duration),
+            ...sustainEvents.map((s) => s.time),
+          ) + 1,
+        ),
       );
       const parsed: ParsedMidi = {
         id: `live-${Date.now()}`,
@@ -303,7 +338,7 @@ export function LivePage(): React.JSX.Element {
             visible: true,
             hand: 'both',
             notes,
-            sustainEvents: [],
+            sustainEvents,
           },
         ],
         totalNotes: notes.length,

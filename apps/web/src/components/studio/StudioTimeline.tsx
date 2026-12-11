@@ -73,7 +73,7 @@ export function StudioTimeline({
     } else {
       const idx = buildMidiIndex(project.midi);
       const startAt = currentSecDisplay >= duration ? 0 : currentSecDisplay;
-      audioEngine.startPlayback(idx.notes, startAt, project.scene.audio.playbackRate);
+      audioEngine.startPlayback(idx.audioNotes, startAt, project.scene.audio.playbackRate);
       setPlaying(true);
     }
   };

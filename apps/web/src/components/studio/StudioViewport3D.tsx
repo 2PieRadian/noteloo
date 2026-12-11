@@ -72,7 +72,7 @@ export function StudioViewport3D({
       const p = projectRef.current;
       if (p) {
         const index = buildMidiIndex(p.midi);
-        audioEngine.seek(sec, index.notes);
+        audioEngine.seek(sec, index.audioNotes);
       }
       rendererRef.current?.resetEffects();
     };
@@ -132,7 +132,7 @@ export function StudioViewport3D({
         if (proj.loopEnabled && proj.loopEnd > proj.loopStart && nextTime >= proj.loopEnd) {
           nextTime = proj.loopStart;
           const idx = buildMidiIndex(proj.midi);
-          audioEngine.seek(nextTime, idx.notes);
+          audioEngine.seek(nextTime, idx.audioNotes);
         } else if (nextTime >= proj.duration) {
           audioEngine.pausePlayback();
           nextTime = proj.duration;
@@ -216,7 +216,7 @@ export function StudioViewport3D({
       const idx = buildMidiIndex(project.midi);
       const startAt = songTimeRef.current >= project.duration ? 0 : songTimeRef.current;
       songTimeRef.current = startAt;
-      audioEngine.startPlayback(idx.notes, startAt, project.scene.audio.playbackRate);
+      audioEngine.startPlayback(idx.audioNotes, startAt, project.scene.audio.playbackRate);
       setPlaying(true);
     }
   };
@@ -226,7 +226,7 @@ export function StudioViewport3D({
     audioEngine.pausePlayback();
     songTimeRef.current = 0;
     const idx = buildMidiIndex(project.midi);
-    audioEngine.seek(0, idx.notes);
+    audioEngine.seek(0, idx.audioNotes);
     rendererRef.current?.resetEffects();
     setPlayheadSec(0);
     setPlaying(false);

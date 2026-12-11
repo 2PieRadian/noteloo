@@ -1,4 +1,10 @@
-import type { MidiNote, MidiTrackConfig, ParsedMidi } from '@noteloo/shared';
+import {
+  resolveSustainedAudioNotes,
+  type AudioPlayableNote,
+  type MidiNote,
+  type MidiTrackConfig,
+  type ParsedMidi,
+} from '@noteloo/shared';
 
 export interface ActiveNoteSlice {
   note: MidiNote;
@@ -9,13 +15,14 @@ export interface ActiveNoteSlice {
 
 export interface FlattenedMidiIndex {
   notes: MidiNote[];
+  audioNotes: AudioPlayableNote[];
   trackByIndex: Map<number, MidiTrackConfig>;
   maxNoteDuration: number;
 }
 
 export function buildMidiIndex(midi: ParsedMidi | null): FlattenedMidiIndex {
   if (!midi) {
-    return { notes: [], trackByIndex: new Map(), maxNoteDuration: 0 };
+    return { notes: [], audioNotes: [], trackByIndex: new Map(), maxNoteDuration: 0 };
   }
   const trackByIndex = new Map<number, MidiTrackConfig>();
   const allNotes: MidiNote[] = [];
@@ -34,7 +41,12 @@ export function buildMidiIndex(midi: ParsedMidi | null): FlattenedMidiIndex {
   }
 
   allNotes.sort((a, b) => a.time - b.time);
-  return { notes: allNotes, trackByIndex, maxNoteDuration };
+  return {
+    notes: allNotes,
+    audioNotes: resolveSustainedAudioNotes(midi),
+    trackByIndex,
+    maxNoteDuration,
+  };
 }
 
 /**

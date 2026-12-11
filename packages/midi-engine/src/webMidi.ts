@@ -70,9 +70,6 @@ export class WebMidiManager {
   private activeInputId: string | null = null;
   private readonly eventListeners = new Set<MidiEventListener>();
   private readonly deviceListeners = new Set<DevicesChangedListener>();
-  private sustainActive = false;
-  private readonly physicalPressed = new Set<number>();
-  private readonly sustainedNotes = new Set<number>();
 
   async requestAccess(): Promise<{ ok: true; devices: MidiDeviceInfo[] } | { ok: false; error: string }> {
     const support = checkWebMidiSupport();
@@ -162,8 +159,6 @@ export class WebMidiManager {
 
     // Note On
     if (status === 0x90 && data2 > 0) {
-      this.physicalPressed.add(data1);
-      this.sustainedNotes.delete(data1);
       this.emitEvent({
         type: 'note-on',
         midi: data1,
@@ -174,41 +169,22 @@ export class WebMidiManager {
       return;
     }
 
-    // Note Off (or Note On with velocity 0)
+    // Note Off (or Note On with velocity 0) — always emit immediately on physical key release;
+    // audio sustain is handled independently via CC 64 'sustain' events.
     if (status === 0x80 || (status === 0x90 && data2 === 0)) {
-      this.physicalPressed.delete(data1);
-      if (this.sustainActive) {
-        this.sustainedNotes.add(data1);
-      } else {
-        this.emitEvent({
-          type: 'note-off',
-          midi: data1,
-          velocity: 0,
-          timestamp,
-          deviceId,
-        });
-      }
+      this.emitEvent({
+        type: 'note-off',
+        midi: data1,
+        velocity: 0,
+        timestamp,
+        deviceId,
+      });
       return;
     }
 
     // Sustain Pedal CC 64
     if (status === 0xb0 && data1 === 64) {
       const nextSustain = data2 >= 64;
-      if (this.sustainActive && !nextSustain) {
-        for (const midi of this.sustainedNotes) {
-          if (!this.physicalPressed.has(midi)) {
-            this.emitEvent({
-              type: 'note-off',
-              midi,
-              velocity: 0,
-              timestamp,
-              deviceId,
-            });
-          }
-        }
-        this.sustainedNotes.clear();
-      }
-      this.sustainActive = nextSustain;
       this.emitEvent({
         type: 'sustain',
         midi: 64,
@@ -228,8 +204,5 @@ export class WebMidiManager {
       this.access.onstatechange = null;
     }
     this.access = null;
-    this.physicalPressed.clear();
-    this.sustainedNotes.clear();
-    this.sustainActive = false;
   }
 }
