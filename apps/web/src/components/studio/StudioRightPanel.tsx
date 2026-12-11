@@ -173,18 +173,29 @@ export function StudioRightPanel(): React.JSX.Element {
                 value={scene.piano.blackKeyColor}
                 onChange={(v) => updatePiano({ blackKeyColor: v })}
               />
+              <div className="flex items-center justify-between">
+                <Label>Highlight Pressed Keys</Label>
+                <Switch
+                  aria-label="Highlight Pressed Keys"
+                  checked={
+                    scene.camera.projection === '2d'
+                      ? (scene.piano.keyPressGlow2D ?? true)
+                      : scene.piano.keyPressGlow
+                  }
+                  onCheckedChange={(v) =>
+                    updatePiano(
+                      scene.camera.projection === '2d'
+                        ? { keyPressGlow2D: v }
+                        : { keyPressGlow: v },
+                    )
+                  }
+                />
+              </div>
               <ColorRow
                 label="Key Press Glow"
                 value={scene.piano.accentGlowColor}
                 onChange={(v) => updatePiano({ accentGlowColor: v })}
               />
-              <div className="flex items-center justify-between">
-                <Label>Enable Key Lighting</Label>
-                <Switch
-                  checked={scene.piano.keyPressGlow}
-                  onCheckedChange={(v) => updatePiano({ keyPressGlow: v })}
-                />
-              </div>
               <SliderRow
                 label="Glow Intensity"
                 value={scene.piano.keyGlowIntensity}

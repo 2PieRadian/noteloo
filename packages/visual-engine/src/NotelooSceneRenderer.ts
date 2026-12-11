@@ -1409,11 +1409,12 @@ export class NotelooSceneRenderer {
     let lightningSegCount = 0;
 
     if (is2D) {
+      const highlight2D = pianoCfg.keyPressGlow2D ?? true;
       for (let k = 0; k < this.key2DEntries.length; k++) {
         const entry2D = this.key2DEntries[k]!;
         const vel = this.activeKeyVelocities[entry2D.midi - 21] ?? 0;
         const baseColor = entry2D.isBlack ? pianoCfg.blackKeyColor : pianoCfg.whiteKeyColor;
-        if (vel > 0.01 && pianoCfg.keyPressGlow) {
+        if (vel > 0.01 && highlight2D) {
           const activeCol = entry2D.midi < 60 ? noteCfg.leftHandColor : pianoCfg.accentGlowColor;
           entry2D.material.color.set(baseColor).lerp(this.tempColor.set(activeCol), 0.78);
         } else {

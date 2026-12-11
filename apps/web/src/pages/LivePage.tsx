@@ -25,6 +25,7 @@ import {
   SelectTrigger,
   SelectValue,
   Slider,
+  Switch,
 } from '@noteloo/ui';
 import { AlertTriangle, Circle, Piano, Radio, Square, Usb } from 'lucide-react';
 import { createApiClient } from '../lib/apiClient.js';
@@ -78,6 +79,8 @@ export function LivePage(): React.JSX.Element {
   const [pianoModel, setPianoModel] = useState<PianoModelType>('concert-grand');
   const [liveViewMode, setLiveViewMode] = useState<'3d' | '2d-88' | '2d-61'>('3d');
   const [keyHeight2D, setKeyHeight2D] = useState(1);
+  const [highlightKeys3D, setHighlightKeys3D] = useState(false);
+  const [highlightKeys2D, setHighlightKeys2D] = useState(true);
 
   // Recording live performance to MIDI
   const [isRecording, setIsRecording] = useState(false);
@@ -165,6 +168,8 @@ export function LivePage(): React.JSX.Element {
     sceneCfg.camera.projection = liveViewMode === '3d' ? 'perspective' : '2d';
     sceneCfg.piano.keyCount2D = liveViewMode === '2d-61' ? 61 : 88;
     sceneCfg.piano.keyHeight2D = keyHeight2D;
+    sceneCfg.piano.keyPressGlow = highlightKeys3D;
+    sceneCfg.piano.keyPressGlow2D = highlightKeys2D;
     const renderer = new NotelooSceneRenderer(canvas, sceneCfg, { interactive: true });
     renderer.setLiveNoteMode(true);
     rendererRef.current = renderer;
@@ -201,8 +206,10 @@ export function LivePage(): React.JSX.Element {
     sceneCfg.camera.projection = liveViewMode === '3d' ? 'perspective' : '2d';
     sceneCfg.piano.keyCount2D = liveViewMode === '2d-61' ? 61 : 88;
     sceneCfg.piano.keyHeight2D = keyHeight2D;
+    sceneCfg.piano.keyPressGlow = highlightKeys3D;
+    sceneCfg.piano.keyPressGlow2D = highlightKeys2D;
     renderer.applySceneConfig(sceneCfg);
-  }, [pianoModel, liveViewMode, keyHeight2D]);
+  }, [pianoModel, liveViewMode, keyHeight2D, highlightKeys3D, highlightKeys2D]);
 
   useEffect(() => {
     const unsubDevices = midiManager.onDevicesChanged((list) => {
@@ -435,6 +442,17 @@ export function LivePage(): React.JSX.Element {
               </span>
             </div>
           )}
+
+          <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1.5">
+            <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Highlight Keys</span>
+            <Switch
+              aria-label="Highlight Pressed Keys"
+              checked={liveViewMode === '3d' ? highlightKeys3D : highlightKeys2D}
+              onCheckedChange={(v) =>
+                liveViewMode === '3d' ? setHighlightKeys3D(v) : setHighlightKeys2D(v)
+              }
+            />
+          </div>
 
           {connected && (
             <Select

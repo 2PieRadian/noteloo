@@ -490,6 +490,8 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
 
   it('validates, computes, stores, and keyframes customizable 2D piano key height', () => {
     expect(DEFAULT_SCENE_CONFIG.piano.keyHeight2D).toBe(1);
+    expect(DEFAULT_SCENE_CONFIG.piano.keyPressGlow).toBe(false);
+    expect(DEFAULT_SCENE_CONFIG.piano.keyPressGlow2D).toBe(true);
 
     const parsedDefault = PianoConfigSchema.parse({
       model: 'concert-grand',
@@ -507,6 +509,7 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     });
     expect(parsedDefault.keyCount2D).toBe(88);
     expect(parsedDefault.keyHeight2D).toBe(1);
+    expect(parsedDefault.keyPressGlow2D).toBe(true);
 
     expect(
       PianoConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.piano, keyHeight2D: 2.2 }).keyHeight2D,

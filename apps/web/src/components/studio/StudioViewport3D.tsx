@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
   Slider,
+  Switch,
 } from '@noteloo/ui';
 import { Camera, Maximize2, Minimize2, Pause, Play, RotateCcw, AlertTriangle } from 'lucide-react';
 
@@ -400,6 +401,25 @@ export function StudioViewport3D({
               </Button>
             </>
           )}
+
+          <div className="flex items-center gap-1.5 border-l border-[#292933] pl-2">
+            <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Highlight Keys</span>
+            <Switch
+              aria-label="Highlight Pressed Keys"
+              checked={
+                project?.scene.camera.projection === '2d'
+                  ? (project.scene.piano.keyPressGlow2D ?? true)
+                  : Boolean(project?.scene.piano.keyPressGlow)
+              }
+              onCheckedChange={(v) =>
+                updatePiano(
+                  project?.scene.camera.projection === '2d'
+                    ? { keyPressGlow2D: v }
+                    : { keyPressGlow: v },
+                )
+              }
+            />
+          </div>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-[#292933] bg-[#121216]/85 px-2.5 py-1.5 backdrop-blur-md">
