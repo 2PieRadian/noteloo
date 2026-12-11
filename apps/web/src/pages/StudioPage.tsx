@@ -70,38 +70,50 @@ export function StudioPage(): React.JSX.Element {
     };
   }, [audioEngine]);
 
-  // Load or bootstrap project
+  const loadedRouteKeyRef = useRef<string | null>(null);
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  const userIdRef = useRef(user?.id);
+  userIdRef.current = user?.id;
+
+  // Load or bootstrap project once per route projectId so auth refreshes never reset an active session
   useEffect(() => {
+    const routeKey = projectId && projectId !== 'new' ? projectId : '__new__';
+    if (loadedRouteKeyRef.current === routeKey) {
+      setLoading(false);
+      return;
+    }
+
     let cancelled = false;
     async function init() {
       setLoading(true);
       try {
-        if (!projectId || projectId === 'new') {
+        if (routeKey === '__new__') {
           const demo = DEMO_MIDI_CATALOG[0]!;
           const bytes = buildDemoMidiBytes(demo.id);
-          const parsed = parseMidiArrayBuffer(
-            bytes.buffer.slice(0) as ArrayBuffer,
-            demo.fileName,
-          );
-          const created = await api.createProject({
+          const parsed = parseMidiArrayBuffer(bytes.buffer.slice(0) as ArrayBuffer, demo.fileName);
+          const created = await apiRef.current.createProject({
             title: demo.title,
             description: demo.description,
             duration: Math.ceil(parsed.duration + 2),
             midi: parsed,
           });
           if (!cancelled) {
+            loadedRouteKeyRef.current = created.id;
             loadProject(created);
             navigate(`/studio/${created.id}`, { replace: true });
           }
         } else {
-          const fetched = await api.getProject(projectId);
+          const fetched = await apiRef.current.getProject(routeKey);
           if (!cancelled) {
+            loadedRouteKeyRef.current = routeKey;
             loadProject(fetched);
           }
         }
       } catch (err) {
         if (!cancelled) {
-          const fallback = createBlankLocalProject(user?.id ?? 'local-user');
+          loadedRouteKeyRef.current = routeKey;
+          const fallback = createBlankLocalProject(userIdRef.current ?? 'local-user');
           loadProject(fallback);
           const reason = err instanceof Error ? err.message : 'Check API connection to sync.';
           notifyToast('Opened local studio session', {
@@ -117,7 +129,7 @@ export function StudioPage(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [projectId, api, loadProject, navigate, user?.id]);
+  }, [projectId, loadProject, navigate]);
 
   // Explicit & Autosave handler
   const saveNow = useCallback(async () => {
@@ -225,11 +237,7 @@ export function StudioPage(): React.JSX.Element {
           />
           <Badge
             variant={
-              saveStatus === 'saved'
-                ? 'secondary'
-                : saveStatus === 'error'
-                  ? 'destructive'
-                  : 'cyan'
+              saveStatus === 'saved' ? 'secondary' : saveStatus === 'error' ? 'destructive' : 'cyan'
             }
             className="hidden sm:inline-flex text-[10px]"
           >

@@ -3,10 +3,17 @@ import {
   buildMidiIndex,
   getPianoLayoutForCount,
   PIANO_88_KEYS,
+  PIANO_BLACK_KEY_DEPTH,
+  PIANO_BLACK_KEY_HEIGHT,
+  PIANO_BLACK_KEY_WIDTH,
   PIANO_KEY_BY_MIDI,
   PIANO_TOTAL_WIDTH,
+  PIANO_WHITE_KEY_DEPTH,
+  PIANO_WHITE_KEY_HEIGHT,
+  PIANO_WHITE_KEY_WIDTH,
   queryVisibleNotes,
   type FlattenedMidiIndex,
+  type PianoKeyGeometry,
 } from '@noteloo/midi-engine';
 import {
   QUALITY_PRESETS,
@@ -19,7 +26,13 @@ import {
 } from '@noteloo/shared';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { NoteRectLayoutPool } from './noteLayout.js';
+import {
+  NOTE_3D_BLACK_TIMING_HIT_Y,
+  NOTE_3D_WHITE_TIMING_HIT_Y,
+  NoteRectLayoutPool,
+  resolve3DNotePlacement,
+  type Note3DPlacement,
+} from './noteLayout.js';
 import {
   AURORA_SKY_FRAGMENT,
   AURORA_SKY_VERTEX,
@@ -37,6 +50,34 @@ const KEY_2D_BOTTOM_Y = -5.0;
 const DEFAULT_KEY_2D_HEIGHT = 1.7;
 const MIN_KEY_2D_SCALE = 0.4;
 const MAX_KEY_2D_SCALE = 2.5;
+
+export const PIANO_KEYBED_TOP_Y = -0.015;
+export const WHITE_KEY_REST_TOP_Y = 0.18;
+export const BLACK_KEY_REST_TOP_Y = 0.3;
+const KEY_HINGE_Z = -PIANO_WHITE_KEY_DEPTH / 2;
+const MAX_WHITE_KEY_DIP = WHITE_KEY_REST_TOP_Y - PIANO_KEYBED_TOP_Y - 0.04;
+const MAX_BLACK_KEY_DIP = BLACK_KEY_REST_TOP_Y - WHITE_KEY_REST_TOP_Y - 0.025;
+
+/**
+ * Computes the forward downward pitch angle (radians around +X) for a piano key
+ * pivoted at its back hinge so only the front tilts down and the key never sinks
+ * beneath the keybed chassis.
+ */
+export function computeKeyPressAngle(
+  isBlack: boolean,
+  keyTravelDepth: number,
+  currentPress: number,
+): number {
+  const press = Math.max(0, Math.min(1, currentPress));
+  if (press <= 0) return 0;
+  const clampedTravel = Math.max(0.05, Math.min(0.35, keyTravelDepth));
+  const baseWhiteDip = Math.min(MAX_WHITE_KEY_DIP, 0.04 + clampedTravel * 0.42);
+  const dip = isBlack
+    ? Math.min(MAX_BLACK_KEY_DIP, baseWhiteDip * 0.78)
+    : baseWhiteDip;
+  const keyDepth = isBlack ? PIANO_BLACK_KEY_DEPTH : PIANO_WHITE_KEY_DEPTH;
+  return press * Math.asin(Math.min(0.95, dip / keyDepth));
+}
 
 export function compute2DKeyMetrics(keyHeight2D = 1): {
   bottomY: number;
@@ -96,143 +137,207 @@ export const CAMERA_PRESETS: Record<
   'side-sweep': { position: [12.5, 7.2, 10.0], target: [0, 1.6, -1.5], fov: 42 },
 };
 
-interface PerimeterPoint {
-  qx: number;
-  qy: number;
-  ax: number;
-  ay: number;
-}
-
 /**
  * Builds a parametric rounded-rectangle extruded prism BufferGeometry whose
- * corner radius is evaluated dynamically in the vertex shader without stretching
- * across arbitrary note widths or lengths.
+ * corner radius and optional 3D black-key side notches are evaluated dynamically
+ * in the vertex shader without stretching across arbitrary note widths or lengths.
  */
 export function createRoundedNoteGeometry(cornerSegments = 8): THREE.BufferGeometry {
   const segs = Math.max(1, Math.floor(cornerSegments));
-  const perim: PerimeterPoint[] = [];
 
-  // Quadrant 0: top-right (+X, +Y), 0 -> pi/2
-  for (let i = 0; i <= segs; i++) {
-    const theta = (i / segs) * (Math.PI / 2);
-    perim.push({ qx: 1, qy: 1, ax: Math.cos(theta), ay: Math.sin(theta) });
-  }
-  // Quadrant 1: top-left (-X, +Y), pi/2 -> 0
-  for (let i = 0; i <= segs; i++) {
-    const theta = ((segs - i) / segs) * (Math.PI / 2);
-    perim.push({ qx: -1, qy: 1, ax: Math.cos(theta), ay: Math.sin(theta) });
-  }
-  // Quadrant 2: bottom-left (-X, -Y), 0 -> pi/2
-  for (let i = 0; i <= segs; i++) {
-    const theta = (i / segs) * (Math.PI / 2);
-    perim.push({ qx: -1, qy: -1, ax: Math.cos(theta), ay: Math.sin(theta) });
-  }
-  // Quadrant 3: bottom-right (+X, -Y), pi/2 -> 0
-  for (let i = 0; i <= segs; i++) {
-    const theta = ((segs - i) / segs) * (Math.PI / 2);
-    perim.push({ qx: 1, qy: -1, ax: Math.cos(theta), ay: Math.sin(theta) });
-  }
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const quadSigns: number[] = [];
+  const arcDirs: number[] = [];
+  const zSigns: number[] = [];
+  const faceKinds: number[] = [];
+  const notchRoles: number[] = [];
+  const sideNormals: number[] = [];
+  const indices: number[] = [];
 
-  const m = perim.length;
-  // Front cap (1 + m) + Back cap (1 + m) + Side walls (2 * m)
-  const totalVerts = 2 + 4 * m;
-  const positions = new Float32Array(totalVerts * 3);
-  const normals = new Float32Array(totalVerts * 3);
-  const uvs = new Float32Array(totalVerts * 2);
-  const quadSigns = new Float32Array(totalVerts * 2);
-  const arcDirs = new Float32Array(totalVerts * 2);
-  const zSigns = new Float32Array(totalVerts);
-  const faceKinds = new Float32Array(totalVerts);
-
-  let v = 0;
-  const pushVertex = (
+  type CornerSpec = readonly [
+    anchorX: number,
+    anchorY: number,
     qx: number,
     qy: number,
     ax: number,
     ay: number,
+    rKind: number,
+  ];
+
+  const resolveBaseXY = (axRole: number, ayRole: number): [number, number] => {
+    let bx = 0;
+    if (axRole <= -1) bx = -0.5;
+    else if (axRole >= 1) bx = 0.5;
+
+    let by = -0.5;
+    if (ayRole === 1) by = 0.5;
+    else if (ayRole === 2) by = 0;
+    return [bx, by];
+  };
+
+  let v = 0;
+  const pushVertex = (
+    anchorX: number,
+    anchorY: number,
+    qx: number,
+    qy: number,
+    ax: number,
+    ay: number,
+    rKind: number,
     zSign: number,
     faceKind: number,
+    normalKind: number,
+    snx = 0,
+    sny = 0,
   ): number => {
     const idx = v++;
-    const px = qx * ax * 0.5;
-    const py = qy * ay * 0.5;
+    const [px, py] = resolveBaseXY(anchorX, anchorY);
     const pz = zSign * 0.5;
 
-    positions[idx * 3] = px;
-    positions[idx * 3 + 1] = py;
-    positions[idx * 3 + 2] = pz;
-
+    positions.push(px, py, pz);
     if (faceKind > 0.5) {
-      normals[idx * 3 + 2] = 1;
+      normals.push(0, 0, 1);
     } else if (faceKind < -0.5) {
-      normals[idx * 3 + 2] = -1;
+      normals.push(0, 0, -1);
+    } else if (normalKind > 1.5) {
+      normals.push(snx, sny, 0);
     } else {
       const nx = qx * ax;
       const ny = qy * ay;
       const nLen = Math.hypot(nx, ny) || 1;
-      normals[idx * 3] = nx / nLen;
-      normals[idx * 3 + 1] = ny / nLen;
+      normals.push(nx / nLen, ny / nLen, 0);
     }
 
-    uvs[idx * 2] = 0.5 + px;
-    uvs[idx * 2 + 1] = 0.5 + py;
-    quadSigns[idx * 2] = qx;
-    quadSigns[idx * 2 + 1] = qy;
-    arcDirs[idx * 2] = ax;
-    arcDirs[idx * 2 + 1] = ay;
-    zSigns[idx] = zSign;
-    faceKinds[idx] = faceKind;
+    uvs.push(0.5 + px, 0.5 + py);
+    quadSigns.push(qx, qy);
+    arcDirs.push(ax, ay);
+    zSigns.push(zSign);
+    faceKinds.push(faceKind);
+    notchRoles.push(anchorX, anchorY, rKind, normalKind);
+    sideNormals.push(snx, sny);
     return idx;
   };
 
-  // Front cap vertices
-  const frontCenter = pushVertex(0, 0, 0, 0, 1, 1);
-  const frontStart = v;
-  for (const pt of perim) {
-    pushVertex(pt.qx, pt.qy, pt.ax, pt.ay, 1, 1);
-  }
+  const pushArcPoints = (
+    anchorX: number,
+    anchorY: number,
+    qx: number,
+    qy: number,
+    rKind: number,
+    reverse: boolean,
+    zSign: number,
+    faceKind: number,
+    normalKind: number,
+  ): number[] => {
+    const pts: number[] = [];
+    for (let i = 0; i <= segs; i++) {
+      const theta = (reverse ? (segs - i) / segs : i / segs) * (Math.PI / 2);
+      pts.push(
+        pushVertex(
+          anchorX,
+          anchorY,
+          qx,
+          qy,
+          Math.cos(theta),
+          Math.sin(theta),
+          rKind,
+          zSign,
+          faceKind,
+          normalKind,
+        ),
+      );
+    }
+    return pts;
+  };
 
-  // Back cap vertices
-  const backCenter = pushVertex(0, 0, 0, 0, -1, -1);
-  const backStart = v;
-  for (const pt of perim) {
-    pushVertex(pt.qx, pt.qy, pt.ax, pt.ay, -1, -1);
-  }
+  const addCap = (centerAnchorY: number, zSign: number, faceKind: number, isTopBand: boolean) => {
+    const center = pushVertex(0, centerAnchorY, 0, 0, 0, 0, 0, zSign, faceKind, 0);
+    const perim: number[] = [];
+    if (isTopBand) {
+      perim.push(...pushArcPoints(2, 1, 1, 1, 1, false, zSign, faceKind, 0));
+      perim.push(...pushArcPoints(-2, 1, -1, 1, 1, true, zSign, faceKind, 0));
+      perim.push(...pushArcPoints(-2, 0, -1, -1, 2, false, zSign, faceKind, 0));
+      perim.push(pushVertex(-1, 0, 0, 0, 0, 0, 0, zSign, faceKind, 0));
+      perim.push(pushVertex(1, 0, 0, 0, 0, 0, 0, zSign, faceKind, 0));
+      perim.push(...pushArcPoints(2, 0, 1, -1, 3, true, zSign, faceKind, 0));
+    } else {
+      perim.push(pushVertex(1, 0, 0, 0, 0, 0, 0, zSign, faceKind, 0));
+      perim.push(pushVertex(-1, 0, 0, 0, 0, 0, 0, zSign, faceKind, 0));
+      perim.push(...pushArcPoints(-1, -1, -1, -1, 4, false, zSign, faceKind, 0));
+      perim.push(...pushArcPoints(1, -1, 1, -1, 4, true, zSign, faceKind, 0));
+    }
+    const m = perim.length;
+    for (let i = 0; i < m; i++) {
+      const next = (i + 1) % m;
+      if (faceKind > 0) {
+        indices.push(center, perim[i]!, perim[next]!);
+      } else {
+        indices.push(center, perim[next]!, perim[i]!);
+      }
+    }
+  };
 
-  // Side wall front & back vertices
-  const sideFrontStart = v;
-  for (const pt of perim) {
-    pushVertex(pt.qx, pt.qy, pt.ax, pt.ay, 1, 0);
-  }
-  const sideBackStart = v;
-  for (const pt of perim) {
-    pushVertex(pt.qx, pt.qy, pt.ax, pt.ay, -1, 0);
-  }
+  const addSideArc = (
+    anchorX: number,
+    anchorY: number,
+    qx: number,
+    qy: number,
+    rKind: number,
+    reverse: boolean,
+  ) => {
+    const frontPts = pushArcPoints(anchorX, anchorY, qx, qy, rKind, reverse, 1, 0, 1);
+    const backPts = pushArcPoints(anchorX, anchorY, qx, qy, rKind, reverse, -1, 0, 1);
+    for (let i = 0; i < segs; i++) {
+      const sf0 = frontPts[i]!;
+      const sf1 = frontPts[i + 1]!;
+      const sb0 = backPts[i]!;
+      const sb1 = backPts[i + 1]!;
+      indices.push(sf0, sb0, sb1, sf0, sb1, sf1);
+    }
+  };
 
-  const indices: number[] = [];
-  for (let i = 0; i < m; i++) {
-    const next = (i + 1) % m;
-    // Front cap (CCW from +Z)
-    indices.push(frontCenter, frontStart + i, frontStart + next);
-    // Back cap (CCW from -Z)
-    indices.push(backCenter, backStart + next, backStart + i);
-    // Side quad
-    const sf0 = sideFrontStart + i;
-    const sf1 = sideFrontStart + next;
-    const sb0 = sideBackStart + i;
-    const sb1 = sideBackStart + next;
-    indices.push(sf0, sb0, sb1);
-    indices.push(sf0, sb1, sf1);
-  }
+  const addSideFlat = (p0: CornerSpec, p1: CornerSpec, nx: number, ny: number) => {
+    const sf0 = pushVertex(p0[0], p0[1], p0[2], p0[3], p0[4], p0[5], p0[6], 1, 0, 2, nx, ny);
+    const sf1 = pushVertex(p1[0], p1[1], p1[2], p1[3], p1[4], p1[5], p1[6], 1, 0, 2, nx, ny);
+    const sb0 = pushVertex(p0[0], p0[1], p0[2], p0[3], p0[4], p0[5], p0[6], -1, 0, 2, nx, ny);
+    const sb1 = pushVertex(p1[0], p1[1], p1[2], p1[3], p1[4], p1[5], p1[6], -1, 0, 2, nx, ny);
+    indices.push(sf0, sb0, sb1, sf0, sb1, sf1);
+  };
+
+  // Front & back caps (Top Band + Bottom Band)
+  addCap(2, 1, 1, true);
+  addCap(2, -1, -1, true);
+  addCap(-2, 1, 1, false);
+  addCap(-2, -1, -1, false);
+
+  // Outer perimeter side walls (CCW around +Z)
+  addSideArc(2, 1, 1, 1, 1, false);
+  addSideFlat([2, 1, 1, 1, 0, 1, 1], [-2, 1, -1, 1, 0, 1, 1], 0, 1);
+  addSideArc(-2, 1, -1, 1, 1, true);
+  addSideFlat([-2, 1, -1, 1, 1, 0, 1], [-2, 0, -1, -1, 1, 0, 2], -1, 0);
+  addSideArc(-2, 0, -1, -1, 2, false);
+  addSideFlat([-2, 0, -1, -1, 0, 1, 2], [-1, 0, 0, 0, 0, 0, 0], 0, -1);
+  addSideFlat([-1, 0, 0, 0, 0, 0, 0], [-1, -1, -1, -1, 1, 0, 4], -1, 0);
+  addSideArc(-1, -1, -1, -1, 4, false);
+  addSideFlat([-1, -1, -1, -1, 0, 1, 4], [1, -1, 1, -1, 0, 1, 4], 0, -1);
+  addSideArc(1, -1, 1, -1, 4, true);
+  addSideFlat([1, -1, 1, -1, 1, 0, 4], [1, 0, 0, 0, 0, 0, 0], 1, 0);
+  addSideFlat([1, 0, 0, 0, 0, 0, 0], [2, 0, 1, -1, 0, 1, 3], 0, -1);
+  addSideArc(2, 0, 1, -1, 3, true);
+  addSideFlat([2, 0, 1, -1, 1, 0, 3], [2, 1, 1, 1, 1, 0, 1], 1, 0);
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setAttribute('aQuadSign', new THREE.BufferAttribute(quadSigns, 2));
-  geo.setAttribute('aArcDir', new THREE.BufferAttribute(arcDirs, 2));
-  geo.setAttribute('aZSign', new THREE.BufferAttribute(zSigns, 1));
-  geo.setAttribute('aFaceKind', new THREE.BufferAttribute(faceKinds, 1));
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(normals), 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
+  geo.setAttribute('aQuadSign', new THREE.BufferAttribute(new Float32Array(quadSigns), 2));
+  geo.setAttribute('aArcDir', new THREE.BufferAttribute(new Float32Array(arcDirs), 2));
+  geo.setAttribute('aZSign', new THREE.BufferAttribute(new Float32Array(zSigns), 1));
+  geo.setAttribute('aFaceKind', new THREE.BufferAttribute(new Float32Array(faceKinds), 1));
+  geo.setAttribute('aNotchRole', new THREE.BufferAttribute(new Float32Array(notchRoles), 4));
+  geo.setAttribute('aSideNormal', new THREE.BufferAttribute(new Float32Array(sideNormals), 2));
   geo.setIndex(indices);
   return geo;
 }
@@ -312,6 +417,18 @@ export class NotelooSceneRenderer {
   };
   private readonly noteOpacityArray = new Float32Array(MAX_FALLING_NOTES).fill(1);
   private noteOpacityAttr!: THREE.InstancedBufferAttribute;
+  private readonly noteNotchArray = new Float32Array(MAX_FALLING_NOTES * 4);
+  private noteNotchAttr!: THREE.InstancedBufferAttribute;
+  private readonly notePlacementScratch: Note3DPlacement = {
+    visible: false,
+    x: 0,
+    width: 0,
+    bottomY: 0,
+    topY: 0,
+    leftInset: 0,
+    rightInset: 0,
+    wingLift: 0,
+  };
   private currentViewportHeight = 720;
 
   // Effects GPU pools
@@ -509,14 +626,24 @@ export class NotelooSceneRenderer {
 
   private buildPiano(): void {
     this.bodyMaterial = new THREE.MeshStandardMaterial({
-      color: '#121216',
+      color: '#FFFFFF',
       roughness: 0.22,
       metalness: 0.45,
     });
 
-    // Build 88 keys
-    const whiteGeo = new THREE.BoxGeometry(0.24, 0.14, 1.48);
-    const blackGeo = new THREE.BoxGeometry(0.145, 0.18, 0.94);
+    // Build 88 keys with back-top hinge origin so pressing pivots the front down naturally
+    const whiteGeo = new THREE.BoxGeometry(
+      PIANO_WHITE_KEY_WIDTH,
+      PIANO_WHITE_KEY_HEIGHT,
+      PIANO_WHITE_KEY_DEPTH,
+    );
+    whiteGeo.translate(0, -PIANO_WHITE_KEY_HEIGHT / 2, PIANO_WHITE_KEY_DEPTH / 2);
+    const blackGeo = new THREE.BoxGeometry(
+      PIANO_BLACK_KEY_WIDTH,
+      PIANO_BLACK_KEY_HEIGHT,
+      PIANO_BLACK_KEY_DEPTH,
+    );
+    blackGeo.translate(0, -PIANO_BLACK_KEY_HEIGHT / 2, PIANO_BLACK_KEY_DEPTH / 2);
 
     for (const k of PIANO_88_KEYS) {
       const mat = new THREE.MeshStandardMaterial({
@@ -527,8 +654,8 @@ export class NotelooSceneRenderer {
         emissiveIntensity: 0,
       });
       const mesh = new THREE.Mesh(k.isBlack ? blackGeo : whiteGeo, mat);
-      const restY = k.isBlack ? 0.11 : 0.03;
-      mesh.position.set(k.x, restY, k.z);
+      const restY = k.isBlack ? BLACK_KEY_REST_TOP_Y : WHITE_KEY_REST_TOP_Y;
+      mesh.position.set(k.x, restY, KEY_HINGE_Z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       this.pianoGroup.add(mesh);
@@ -647,27 +774,28 @@ export class NotelooSceneRenderer {
     this.bodyMeshes = [];
 
     const totalW = PIANO_TOTAL_WIDTH + 0.9;
-    const keybed = new THREE.Mesh(new THREE.BoxGeometry(totalW, 0.26, 1.85), this.bodyMaterial);
-    keybed.position.set(0, -0.11, -0.05);
+    const keybedHeight = 0.26;
+    const keybed = new THREE.Mesh(new THREE.BoxGeometry(totalW, keybedHeight, 1.85), this.bodyMaterial);
+    keybed.position.set(0, PIANO_KEYBED_TOP_Y - keybedHeight / 2, -0.05);
     keybed.castShadow = true;
     keybed.receiveShadow = true;
     this.bodyMeshes.push(keybed);
 
-    const leftCheek = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 1.85), this.bodyMaterial);
-    leftCheek.position.set(-totalW / 2 + 0.16, 0.04, -0.05);
+    const leftCheek = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 1.85), this.bodyMaterial);
+    leftCheek.position.set(-totalW / 2 + 0.16, 0.08, -0.05);
     this.bodyMeshes.push(leftCheek);
 
-    const rightCheek = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.34, 1.85), this.bodyMaterial);
-    rightCheek.position.set(totalW / 2 - 0.16, 0.04, -0.05);
+    const rightCheek = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.42, 1.85), this.bodyMaterial);
+    rightCheek.position.set(totalW / 2 - 0.16, 0.08, -0.05);
     this.bodyMeshes.push(rightCheek);
 
-    const backRail = new THREE.Mesh(new THREE.BoxGeometry(totalW, 0.42, 0.32), this.bodyMaterial);
-    backRail.position.set(0, 0.1, -0.88);
+    const backRail = new THREE.Mesh(new THREE.BoxGeometry(totalW, 0.5, 0.32), this.bodyMaterial);
+    backRail.position.set(0, 0.14, -0.88);
     this.bodyMeshes.push(backRail);
 
     if (model === 'concert-grand') {
-      const grandCase = new THREE.Mesh(new THREE.BoxGeometry(totalW * 0.96, 0.55, 3.8), this.bodyMaterial);
-      grandCase.position.set(0, 0.05, -2.85);
+      const grandCase = new THREE.Mesh(new THREE.BoxGeometry(totalW * 0.96, 0.58, 3.8), this.bodyMaterial);
+      grandCase.position.set(0, 0.09, -2.85);
       grandCase.castShadow = true;
       this.bodyMeshes.push(grandCase);
 
@@ -695,6 +823,9 @@ export class NotelooSceneRenderer {
     this.noteOpacityAttr = new THREE.InstancedBufferAttribute(this.noteOpacityArray, 1);
     this.noteOpacityAttr.setUsage(THREE.DynamicDrawUsage);
     noteGeo.setAttribute('aNoteOpacity', this.noteOpacityAttr);
+    this.noteNotchAttr = new THREE.InstancedBufferAttribute(this.noteNotchArray, 4);
+    this.noteNotchAttr.setUsage(THREE.DynamicDrawUsage);
+    noteGeo.setAttribute('aNoteNotch', this.noteNotchAttr);
 
     this.noteUniforms = {
       uIs2D: { value: 0 },
@@ -994,10 +1125,7 @@ export class NotelooSceneRenderer {
 
   private emitNoteRectInstance(
     instanceIdx: number,
-    keyX: number,
-    keyWidth: number,
-    keyZ: number,
-    isBlack: boolean,
+    keyGeo: PianoKeyGeometry,
     bottomY: number,
     topY: number,
     hitY: number,
@@ -1005,18 +1133,47 @@ export class NotelooSceneRenderer {
     is2D: boolean,
     xScale2D: number,
   ): boolean {
-    const clampedBottomY = Math.max(hitY, bottomY);
-    const visibleLen = topY - clampedBottomY;
-    if (visibleLen <= 0.002) return false;
-
     const { notes: noteCfg } = this.config;
-    const centerY = clampedBottomY + visibleLen * 0.5;
     const velWidthScale = noteCfg.velocityWidth ? 0.72 + velocity * 0.45 : 1;
-    const x = keyX * xScale2D;
-    const w = keyWidth * xScale2D * noteCfg.noteThickness * velWidthScale * 0.92;
+    const rawWidth = keyGeo.width * xScale2D * noteCfg.noteThickness * velWidthScale * 0.92;
     const depth = is2D ? 0.06 : 0.18;
-    const zPos = is2D ? (isBlack ? 0.05 : 0.04) : keyZ - 0.15;
+    const zPos = is2D ? (keyGeo.isBlack ? 0.05 : 0.04) : keyGeo.z - 0.15;
 
+    let x: number;
+    let w: number;
+    let clampedBottomY: number;
+    let visibleLen: number;
+    let leftInset = 0;
+    let rightInset = 0;
+    let wingLift = 0;
+
+    if (is2D) {
+      clampedBottomY = Math.max(hitY, bottomY);
+      visibleLen = topY - clampedBottomY;
+      if (visibleLen <= 0.002) return false;
+      x = keyGeo.x * xScale2D;
+      w = rawWidth;
+    } else {
+      const placement = resolve3DNotePlacement(
+        keyGeo,
+        rawWidth,
+        bottomY,
+        topY,
+        PIANO_KEY_BY_MIDI,
+        BLACK_KEY_REST_TOP_Y,
+        this.notePlacementScratch,
+      );
+      if (!placement.visible) return false;
+      x = placement.x;
+      w = placement.width;
+      clampedBottomY = placement.bottomY;
+      visibleLen = placement.topY - placement.bottomY;
+      leftInset = placement.leftInset;
+      rightInset = placement.rightInset;
+      wingLift = placement.wingLift;
+    }
+
+    const centerY = clampedBottomY + visibleLen * 0.5;
     this.dummy.position.set(x, centerY, zPos);
     this.dummy.rotation.set(0, 0, 0);
     this.dummy.scale.set(w, visibleLen, depth);
@@ -1024,6 +1181,11 @@ export class NotelooSceneRenderer {
     this.noteMesh.setMatrixAt(instanceIdx, this.dummy.matrix);
     this.noteMesh.setColorAt(instanceIdx, this.tempColor);
     this.noteOpacityArray[instanceIdx] = noteCfg.velocityOpacity ? 0.5 + velocity * 0.5 : 1.0;
+    const notchOffset = instanceIdx * 4;
+    this.noteNotchArray[notchOffset] = leftInset;
+    this.noteNotchArray[notchOffset + 1] = rightInset;
+    this.noteNotchArray[notchOffset + 2] = wingLift;
+    this.noteNotchArray[notchOffset + 3] = 0;
     return true;
   }
 
@@ -1049,7 +1211,7 @@ export class NotelooSceneRenderer {
     const fallSpeed = is2D ? noteCfg.fallSpeed * 0.72 : noteCfg.fallSpeed;
     const lookaheadSec = 18 / Math.max(1, fallSpeed);
     const keyTopY2D = is2D ? this.get2DKeyMetrics().topY : 0;
-    const hitY = is2D ? keyTopY2D : 0.32;
+    const hitY = is2D ? keyTopY2D : NOTE_3D_WHITE_TIMING_HIT_Y;
 
     if (this.liveNoteMode) {
       this.visibleNotes.length = 0;
@@ -1113,14 +1275,20 @@ export class NotelooSceneRenderer {
           : PIANO_KEY_BY_MIDI.get(bar.midi);
         if (!keyGeo) continue;
 
+        const barHitY = is2D
+          ? keyTopY2D
+          : keyGeo.isBlack
+            ? NOTE_3D_BLACK_TIMING_HIT_Y
+            : NOTE_3D_WHITE_TIMING_HIT_Y;
+
         let bottomY: number;
         let noteLen: number;
         if (bar.endTime === null) {
-          bottomY = hitY;
+          bottomY = barHitY;
           noteLen = Math.max(0.12, (this.elapsedClock - bar.startTime) * fallSpeed);
         } else {
           noteLen = Math.max(0.12, (bar.endTime - bar.startTime) * fallSpeed);
-          bottomY = hitY + (this.elapsedClock - bar.endTime) * fallSpeed;
+          bottomY = barHitY + (this.elapsedClock - bar.endTime) * fallSpeed;
         }
 
         if (bottomY > maxTopY) {
@@ -1128,7 +1296,7 @@ export class NotelooSceneRenderer {
           continue;
         }
 
-        this.noteLayoutPool.pushUnordered(i, bar.midi, bottomY, bottomY + noteLen);
+        this.noteLayoutPool.pushUnordered(i, bar.midi, bottomY, bottomY + noteLen, barHitY);
       }
 
       this.noteLayoutPool.resolveUnordered(hitY, minNoteGap);
@@ -1162,10 +1330,7 @@ export class NotelooSceneRenderer {
         if (
           this.emitNoteRectInstance(
             renderedNotes,
-            keyGeo.x,
-            keyGeo.width,
-            keyGeo.z,
-            keyGeo.isBlack,
+            keyGeo,
             rect.bottomY,
             rect.topY,
             hitY,
@@ -1186,12 +1351,17 @@ export class NotelooSceneRenderer {
           : PIANO_KEY_BY_MIDI.get(n.midi);
         if (!keyGeo) continue;
 
+        const keyHitY = is2D
+          ? keyTopY2D
+          : keyGeo.isBlack
+            ? NOTE_3D_BLACK_TIMING_HIT_Y
+            : NOTE_3D_WHITE_TIMING_HIT_Y;
         const noteLen = Math.max(0.14, n.duration * fallSpeed * noteCfg.noteLengthScale);
-        const bottomY = hitY + (n.time - songTime) * fallSpeed;
+        const bottomY = keyHitY + (n.time - songTime) * fallSpeed;
         const topY = bottomY + noteLen;
-        if (topY <= hitY) continue;
+        if (topY <= keyHitY) continue;
 
-        this.noteLayoutPool.pushOrdered(i, n.midi, bottomY, topY, hitY, minNoteGap);
+        this.noteLayoutPool.pushOrdered(i, n.midi, bottomY, topY, keyHitY, minNoteGap);
       }
 
       for (let i = 0; i < this.noteLayoutPool.count && renderedNotes < MAX_FALLING_NOTES; i++) {
@@ -1207,10 +1377,7 @@ export class NotelooSceneRenderer {
         if (
           this.emitNoteRectInstance(
             renderedNotes,
-            keyGeo.x,
-            keyGeo.width,
-            keyGeo.z,
-            keyGeo.isBlack,
+            keyGeo,
             rect.bottomY,
             rect.topY,
             hitY,
@@ -1228,6 +1395,7 @@ export class NotelooSceneRenderer {
     this.noteMesh.instanceMatrix.needsUpdate = true;
     if (this.noteMesh.instanceColor) this.noteMesh.instanceColor.needsUpdate = true;
     this.noteOpacityAttr.needsUpdate = true;
+    this.noteNotchAttr.needsUpdate = true;
 
     // 2. Animate Keys (3D or 2D) + Spawn Triggered Effects on Note Onset
     const qualityMult = QUALITY_PRESETS[this.quality].particleMultiplier;
@@ -1262,8 +1430,11 @@ export class NotelooSceneRenderer {
       if (!is2D) {
         const targetPress = vel > 0.01 ? 1 : 0;
         entry.currentPress += (targetPress - entry.currentPress) * Math.min(1, dt * 26 + 0.15);
-        entry.mesh.position.y = entry.restY - entry.currentPress * pianoCfg.keyTravelDepth;
-        entry.mesh.rotation.x = entry.currentPress * 0.045;
+        entry.mesh.rotation.x = computeKeyPressAngle(
+          entry.isBlack,
+          pianoCfg.keyTravelDepth,
+          entry.currentPress,
+        );
 
         if (pianoCfg.keyPressGlow && entry.currentPress > 0.05) {
           entry.material.emissive.set(pianoCfg.accentGlowColor);
@@ -1280,7 +1451,7 @@ export class NotelooSceneRenderer {
       }
 
       const fxX = keyGeo.x * xScale2D;
-      const fxY = is2D ? keyTopY2D : 0.2;
+      const fxY = is2D ? keyTopY2D : 0.28;
       const fxZ = is2D ? 0.12 : keyGeo.z;
 
       // Detect rising edge (note onset) to burst particles & ripples

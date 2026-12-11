@@ -77,10 +77,13 @@ export const AURORA_SKY_FRAGMENT = /* glsl */ `
 
 export const NOTE_RECT_VERTEX = /* glsl */ `
   attribute float aNoteOpacity;
+  attribute vec4 aNoteNotch;
   attribute vec2 aQuadSign;
   attribute vec2 aArcDir;
   attribute float aZSign;
   attribute float aFaceKind;
+  attribute vec4 aNotchRole;
+  attribute vec2 aSideNormal;
 
   uniform float uBorderRadius;
   uniform float uViewportScale;
@@ -91,6 +94,12 @@ export const NOTE_RECT_VERTEX = /* glsl */ `
   varying vec2 vHalfSize;
   varying float vHalfDepth;
   varying float vRadius;
+  varying vec2 vTopCenter;
+  varying vec2 vTopHalf;
+  varying vec2 vBotCenter;
+  varying vec2 vBotHalf;
+  varying float vBotRadius;
+  varying float vHasBot;
   varying float vFaceKind;
   varying vec3 vWorldNormal;
   varying vec3 vNoteColor;
@@ -132,24 +141,106 @@ export const NOTE_RECT_VERTEX = /* glsl */ `
       (max(1.0, uViewportHeight) * max(0.0001, projectionMatrix[1][1])) *
       uViewportScale;
 
-    float maxR = min(halfSize.x, halfSize.y);
-    float r = clamp(uBorderRadius * worldPerLogicalPx, 0.0, maxR);
+    float leftInset = clamp(aNoteNotch.x, 0.0, 0.495);
+    float rightInset = clamp(aNoteNotch.y, 0.0, 0.495);
+    float wingLift = clamp(aNoteNotch.z, 0.0, 1.0);
 
-    vec2 cornerCenter = aQuadSign * max(halfSize - vec2(r), vec2(0.0));
-    vec2 posXY = cornerCenter + (aQuadSign * aArcDir) * r;
+    bool hasLeftNotch = (leftInset > 0.0001) && (wingLift > 0.0001);
+    bool hasRightNotch = (rightInset > 0.0001) && (wingLift > 0.0001);
+    bool hasBot = hasLeftNotch || hasRightNotch;
+
+    float xLo = -halfSize.x;
+    float xRo = halfSize.x;
+    float xLi = -halfSize.x + leftInset * instScale.x;
+    float xRi = halfSize.x - rightInset * instScale.x;
+    float xBotL = hasLeftNotch ? xLi : xLo;
+    float xBotR = hasRightNotch ? xRi : xRo;
+
+    float yBot = -halfSize.y;
+    float yTop = halfSize.y;
+    float ySplit = hasBot ? (-halfSize.y + wingLift * instScale.y) : yBot;
+
+    float rBase = uBorderRadius * worldPerLogicalPx;
+    float topHalfH = max(0.0, 0.5 * (yTop - ySplit));
+    float botHalfW = max(0.0, 0.5 * (xBotR - xBotL));
+    float botHalfH = max(0.0, 0.5 * (ySplit - yBot));
+
+    float rTop = clamp(rBase, 0.0, min(halfSize.x, topHalfH));
+    float rL_topBot = hasLeftNotch
+      ? min(rTop, max(0.0, xLi - xLo))
+      : (hasRightNotch ? 0.0 : rTop);
+    float rR_topBot = hasRightNotch
+      ? min(rTop, max(0.0, xRo - xRi))
+      : (hasLeftNotch ? 0.0 : rTop);
+    float rBot = hasBot ? clamp(rBase, 0.0, min(botHalfW, botHalfH)) : 0.0;
+
+    float xTopBotL = hasBot ? xBotL : (xLo + rTop);
+    float xTopBotR = hasBot ? xBotR : (xRo - rTop);
+
+    float axRole = aNotchRole.x;
+    float ayRole = aNotchRole.y;
+    float rKind = aNotchRole.z;
+
+    float anchorX = 0.0;
+    if (axRole < -1.5) {
+      anchorX = xLo;
+    } else if (axRole < -0.5) {
+      anchorX = xTopBotL;
+    } else if (axRole > 1.5) {
+      anchorX = xRo;
+    } else if (axRole > 0.5) {
+      anchorX = xTopBotR;
+    } else if (ayRole < -1.5) {
+      anchorX = 0.5 * (xBotL + xBotR);
+    }
+
+    float anchorY = ySplit;
+    if (ayRole < -1.5) {
+      anchorY = 0.5 * (yBot + ySplit);
+    } else if (ayRole < -0.5) {
+      anchorY = yBot;
+    } else if (ayRole > 1.5) {
+      anchorY = 0.5 * (ySplit + yTop);
+    } else if (ayRole > 0.5) {
+      anchorY = yTop;
+    }
+
+    float r = 0.0;
+    if (rKind > 3.5) {
+      r = rBot;
+    } else if (rKind > 2.5) {
+      r = rR_topBot;
+    } else if (rKind > 1.5) {
+      r = rL_topBot;
+    } else if (rKind > 0.5) {
+      r = rTop;
+    }
+
+    vec2 posXY = vec2(
+      anchorX + aQuadSign.x * (aArcDir.x - 1.0) * r,
+      anchorY + aQuadSign.y * (aArcDir.y - 1.0) * r
+    );
     float posZ = aZSign * halfDepth;
 
     vPosXY = posXY;
     vPosZ = posZ;
     vHalfSize = halfSize;
     vHalfDepth = halfDepth;
-    vRadius = r;
+    vRadius = rTop;
+    vTopCenter = vec2(0.0, 0.5 * (ySplit + yTop));
+    vTopHalf = vec2(halfSize.x, max(0.0001, topHalfH));
+    vBotCenter = vec2(0.5 * (xBotL + xBotR), 0.0);
+    vBotHalf = vec2(max(0.0001, botHalfW), halfSize.y);
+    vBotRadius = clamp(rBase, 0.0, min(vBotHalf.x, vBotHalf.y));
+    vHasBot = hasBot ? 1.0 : 0.0;
 
     vec3 localNormal;
     if (aFaceKind > 0.5) {
       localNormal = vec3(0.0, 0.0, 1.0);
     } else if (aFaceKind < -0.5) {
       localNormal = vec3(0.0, 0.0, -1.0);
+    } else if (aNotchRole.w > 1.5) {
+      localNormal = vec3(aSideNormal, 0.0);
     } else {
       vec2 nXY = aQuadSign * aArcDir;
       float nLen = length(nXY);
@@ -181,6 +272,12 @@ export const NOTE_RECT_FRAGMENT = /* glsl */ `
   varying vec2 vHalfSize;
   varying float vHalfDepth;
   varying float vRadius;
+  varying vec2 vTopCenter;
+  varying vec2 vTopHalf;
+  varying vec2 vBotCenter;
+  varying vec2 vBotHalf;
+  varying float vBotRadius;
+  varying float vHasBot;
   varying float vFaceKind;
   varying vec3 vWorldNormal;
   varying vec3 vNoteColor;
@@ -192,8 +289,14 @@ export const NOTE_RECT_FRAGMENT = /* glsl */ `
     float borderMask = 0.0;
     if (uBorderWidth > 0.001) {
       if (abs(vFaceKind) > 0.5) {
-        vec2 q = abs(vPosXY) - (vHalfSize - vec2(vRadius));
-        float sdfOutside = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - vRadius;
+        vec2 qTop = abs(vPosXY - vTopCenter) - (vTopHalf - vec2(vRadius));
+        float sdfTop = length(max(qTop, 0.0)) + min(max(qTop.x, qTop.y), 0.0) - vRadius;
+        float sdfOutside = sdfTop;
+        if (vHasBot > 0.5) {
+          vec2 qBot = abs(vPosXY - vBotCenter) - (vBotHalf - vec2(vBotRadius));
+          float sdfBot = length(max(qBot, 0.0)) + min(max(qBot.x, qBot.y), 0.0) - vBotRadius;
+          sdfOutside = min(sdfTop, sdfBot);
+        }
         float distFromEdge = max(0.0, -sdfOutside);
 
         float maxHalf = min(vHalfSize.x, vHalfSize.y);

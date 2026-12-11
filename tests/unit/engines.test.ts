@@ -14,6 +14,9 @@ import {
   MidiParseError,
   PIANO_61_KEYS,
   PIANO_88_KEYS,
+  PIANO_BLACK_KEY_DEPTH,
+  PIANO_KEY_BY_MIDI,
+  PIANO_WHITE_KEY_DEPTH,
   WebMidiManager,
   buildMidiIndex,
   getPianoLayoutForCount,
@@ -24,12 +27,19 @@ import {
 } from '@noteloo/midi-engine';
 import { EffectsSimulationPool, createEffectInstance } from '@noteloo/effects-engine';
 import {
+  BLACK_KEY_REST_TOP_Y,
+  NOTE_3D_BLACK_INSIDE_FLOOR_Y,
+  NOTE_3D_WHITE_INSIDE_FLOOR_Y,
   NOTE_RECT_FRAGMENT,
   NOTE_RECT_VERTEX,
+  NoteRectLayoutPool,
+  PIANO_KEYBED_TOP_Y,
+  WHITE_KEY_REST_TOP_Y,
   compute2DKeyMetrics,
+  computeKeyPressAngle,
   createRoundedNoteGeometry,
+  resolve3DNotePlacement,
 } from '@noteloo/visual-engine';
-import { NoteRectLayoutPool } from '@noteloo/visual-engine';
 import { evaluateKeyframesAtTime, useStudioStore, createBlankLocalProject } from '@noteloo/editor-core';
 import { estimateExportSizeMb, resolveExportDimensions } from '@noteloo/render-engine';
 
@@ -313,7 +323,7 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(useStudioStore.getState().project?.scene.piano.bodyColor).toBe('#222233');
 
     useStudioStore.getState().undo();
-    expect(useStudioStore.getState().project?.scene.piano.bodyColor).toBe('#121216');
+    expect(useStudioStore.getState().project?.scene.piano.bodyColor).toBe('#FFFFFF');
 
     useStudioStore.getState().redo();
     expect(useStudioStore.getState().project?.scene.piano.bodyColor).toBe('#222233');
@@ -483,7 +493,7 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
 
     const parsedDefault = PianoConfigSchema.parse({
       model: 'concert-grand',
-      bodyColor: '#121216',
+      bodyColor: '#FFFFFF',
       whiteKeyColor: '#F4F4F5',
       blackKeyColor: '#18181B',
       accentGlowColor: '#8B5CF6',
@@ -537,6 +547,96 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
       2,
     );
     expect(kfResolved.piano.keyHeight2D).toBeCloseTo(1.2, 5);
+  });
+
+  it('pivots pressed 3D keys from the back hinge without sinking beneath the keybed chassis', () => {
+    expect(computeKeyPressAngle(false, 0.16, 0)).toBe(0);
+    expect(computeKeyPressAngle(true, 0.16, 0)).toBe(0);
+
+    for (const travel of [0.05, 0.16, 0.25, 0.35]) {
+      const whiteAngle = computeKeyPressAngle(false, travel, 1);
+      const blackAngle = computeKeyPressAngle(true, travel, 1);
+
+      expect(whiteAngle).toBeGreaterThan(0);
+      expect(blackAngle).toBeGreaterThan(0);
+
+      const whiteFrontTopY = WHITE_KEY_REST_TOP_Y - PIANO_WHITE_KEY_DEPTH * Math.sin(whiteAngle);
+      const blackFrontTopY = BLACK_KEY_REST_TOP_Y - PIANO_BLACK_KEY_DEPTH * Math.sin(blackAngle);
+
+      // Front tip must clearly depress below rest height while staying well above the keybed chassis
+      expect(whiteFrontTopY).toBeLessThan(WHITE_KEY_REST_TOP_Y - 0.05);
+      expect(whiteFrontTopY).toBeGreaterThan(PIANO_KEYBED_TOP_Y + 0.03);
+
+      // Black keys must depress visibly while staying above unpressed white keys and the chassis
+      expect(blackFrontTopY).toBeLessThan(BLACK_KEY_REST_TOP_Y - 0.04);
+      expect(blackFrontTopY).toBeGreaterThan(WHITE_KEY_REST_TOP_Y + 0.02);
+    }
+  });
+
+  it('notches 3D white-key note sides at adjacent black keys while extending the middle channel into the white key', () => {
+    const geo = createRoundedNoteGeometry(6);
+    expect(geo.getAttribute('aNotchRole')).toBeDefined();
+    expect(geo.getAttribute('aSideNormal')).toBeDefined();
+    geo.dispose();
+
+    const d4 = PIANO_KEY_BY_MIDI.get(62)!; // D4: black keys on both sides (C#4, D#4)
+    const c4 = PIANO_KEY_BY_MIDI.get(60)!; // C4: black key only on right (C#4)
+    const e4 = PIANO_KEY_BY_MIDI.get(64)!; // E4: black key only on left (D#4)
+    const cs4 = PIANO_KEY_BY_MIDI.get(61)!; // C#4: black key
+    const c8 = PIANO_KEY_BY_MIDI.get(108)!; // C8: no adjacent black keys
+    const fullWhiteNoteW = d4.width * 0.92;
+
+    // 1. D4 above black keys -> full width rectangle, no notch
+    const d4Above = resolve3DNotePlacement(d4, fullWhiteNoteW, 0.35, 0.95, PIANO_KEY_BY_MIDI, BLACK_KEY_REST_TOP_Y);
+    expect(d4Above.visible).toBe(true);
+    expect(d4Above.width).toBeCloseTo(fullWhiteNoteW, 5);
+    expect(d4Above.leftInset).toBe(0);
+    expect(d4Above.rightInset).toBe(0);
+    expect(d4Above.wingLift).toBe(0);
+
+    // 2. D4 straddling black keys -> sides stop at BLACK_KEY_REST_TOP_Y, middle goes inside white key
+    const d4Straddle = resolve3DNotePlacement(d4, fullWhiteNoteW, 0.0, 0.8, PIANO_KEY_BY_MIDI, BLACK_KEY_REST_TOP_Y);
+    expect(d4Straddle.visible).toBe(true);
+    expect(d4Straddle.bottomY).toBe(NOTE_3D_WHITE_INSIDE_FLOOR_Y);
+    expect(d4Straddle.bottomY).toBeLessThan(WHITE_KEY_REST_TOP_Y);
+    expect(d4Straddle.bottomY).toBeGreaterThan(PIANO_KEYBED_TOP_Y);
+    expect(d4Straddle.leftInset).toBeGreaterThan(0);
+    expect(d4Straddle.rightInset).toBeGreaterThan(0);
+    const stepWorldY = d4Straddle.bottomY + d4Straddle.wingLift * (d4Straddle.topY - d4Straddle.bottomY);
+    expect(stepWorldY).toBeCloseTo(BLACK_KEY_REST_TOP_Y, 5);
+    const stemLeft = d4Straddle.x - d4Straddle.width * 0.5 + d4Straddle.leftInset * d4Straddle.width;
+    const stemRight = d4Straddle.x + d4Straddle.width * 0.5 - d4Straddle.rightInset * d4Straddle.width;
+    expect(stemLeft).toBeGreaterThan(cs4.x + cs4.width * 0.5);
+    expect(stemRight).toBeLessThan(PIANO_KEY_BY_MIDI.get(63)!.x - PIANO_KEY_BY_MIDI.get(63)!.width * 0.5);
+
+    // 3. D4 tail below BLACK_KEY_REST_TOP_Y -> only narrow middle stem remains inside channel
+    const d4Tail = resolve3DNotePlacement(d4, fullWhiteNoteW, 0.0, 0.25, PIANO_KEY_BY_MIDI, BLACK_KEY_REST_TOP_Y);
+    expect(d4Tail.visible).toBe(true);
+    expect(d4Tail.wingLift).toBe(0);
+    expect(d4Tail.width).toBeCloseTo(stemRight - stemLeft, 5);
+
+    // 4. C4 (right black key only) & E4 (left black key only)
+    const c4Straddle = resolve3DNotePlacement(c4, fullWhiteNoteW, 0.0, 0.8, PIANO_KEY_BY_MIDI, BLACK_KEY_REST_TOP_Y);
+    expect(c4Straddle.leftInset).toBe(0);
+    expect(c4Straddle.rightInset).toBeGreaterThan(0);
+    expect(c4Straddle.wingLift).toBeGreaterThan(0);
+
+    const e4Straddle = resolve3DNotePlacement(e4, fullWhiteNoteW, 0.0, 0.8, PIANO_KEY_BY_MIDI, BLACK_KEY_REST_TOP_Y);
+    expect(e4Straddle.leftInset).toBeGreaterThan(0);
+    expect(e4Straddle.rightInset).toBe(0);
+    expect(e4Straddle.wingLift).toBeGreaterThan(0);
+
+    // 5. C8 (no black neighbors) & C#4 (black key) -> un-notched
+    const c8Straddle = resolve3DNotePlacement(c8, fullWhiteNoteW, 0.0, 0.8, PIANO_KEY_BY_MIDI, BLACK_KEY_REST_TOP_Y);
+    expect(c8Straddle.leftInset).toBe(0);
+    expect(c8Straddle.rightInset).toBe(0);
+    expect(c8Straddle.wingLift).toBe(0);
+    expect(c8Straddle.bottomY).toBe(NOTE_3D_WHITE_INSIDE_FLOOR_Y);
+
+    const cs4Hit = resolve3DNotePlacement(cs4, cs4.width * 0.92, 0.1, 0.8, PIANO_KEY_BY_MIDI, BLACK_KEY_REST_TOP_Y);
+    expect(cs4Hit.visible).toBe(true);
+    expect(cs4Hit.bottomY).toBe(NOTE_3D_BLACK_INSIDE_FLOOR_Y);
+    expect(cs4Hit.wingLift).toBe(0);
   });
 });
 

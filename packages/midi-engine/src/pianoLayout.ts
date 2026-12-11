@@ -27,10 +27,10 @@ export const PIANO_WHITE_KEY_WIDTH = 0.24;
 export const PIANO_WHITE_KEY_GAP = 0.015;
 export const PIANO_KEY_STEP = PIANO_WHITE_KEY_WIDTH + PIANO_WHITE_KEY_GAP;
 export const PIANO_WHITE_KEY_DEPTH = 1.48;
-export const PIANO_WHITE_KEY_HEIGHT = 0.14;
+export const PIANO_WHITE_KEY_HEIGHT = 0.22;
 export const PIANO_BLACK_KEY_WIDTH = 0.145;
 export const PIANO_BLACK_KEY_DEPTH = 0.94;
-export const PIANO_BLACK_KEY_HEIGHT = 0.18;
+export const PIANO_BLACK_KEY_HEIGHT = 0.26;
 
 // 52 white keys total from A0 (21) to C8 (108)
 export const PIANO_TOTAL_WHITE_KEYS = 52;

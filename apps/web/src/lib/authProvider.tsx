@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ClerkProvider,
   useAuth as useClerkAuth,
@@ -41,33 +49,69 @@ function ClerkAuthBridge({ children }: { children: React.ReactNode }): React.JSX
 
   const isLoaded = isAuthLoaded && (!isSignedIn || isUserLoaded);
 
-  const value: NotelooAuthContextValue = {
-    mode: 'clerk',
-    isLoaded,
-    isSignedIn: Boolean(isSignedIn),
-    user: user
-      ? {
-          id: user.id,
-          email: user.primaryEmailAddress?.emailAddress ?? '',
-          displayName:
-            user.fullName ||
-            user.username ||
-            user.primaryEmailAddress?.emailAddress?.split('@')[0] ||
-            'Creator',
-          avatarUrl: user.imageUrl ?? null,
-        }
-      : null,
-    getToken: async () => (await getToken()) ?? null,
-    devLogin: async () => {
-      throw new Error('Use Clerk sign-in UI when Clerk is configured.');
-    },
-    signOut: async () => {
-      await signOut({ redirectUrl: '/login' });
-    },
-    openUserProfile: () => {
-      openUserProfile();
-    },
-  };
+  const getTokenRef = useRef(getToken);
+  getTokenRef.current = getToken;
+  const signOutRef = useRef(signOut);
+  signOutRef.current = signOut;
+  const openUserProfileRef = useRef(openUserProfile);
+  openUserProfileRef.current = openUserProfile;
+
+  // Keep callbacks referentially stable across Clerk background refreshes so API clients don't recreate mid-session.
+  const stableGetToken = useCallback(async () => (await getTokenRef.current()) ?? null, []);
+  const stableSignOut = useCallback(async () => {
+    await signOutRef.current({ redirectUrl: '/login' });
+  }, []);
+  const stableOpenUserProfile = useCallback(() => {
+    openUserProfileRef.current();
+  }, []);
+  const devLogin = useCallback(async () => {
+    throw new Error('Use Clerk sign-in UI when Clerk is configured.');
+  }, []);
+
+  const userId = user?.id ?? null;
+  const userEmail = user?.primaryEmailAddress?.emailAddress ?? '';
+  const userDisplayName = user
+    ? user.fullName ||
+      user.username ||
+      user.primaryEmailAddress?.emailAddress?.split('@')[0] ||
+      'Creator'
+    : '';
+  const userAvatarUrl = user?.imageUrl ?? null;
+
+  const authUser = useMemo(
+    () =>
+      userId
+        ? {
+            id: userId,
+            email: userEmail,
+            displayName: userDisplayName,
+            avatarUrl: userAvatarUrl,
+          }
+        : null,
+    [userId, userEmail, userDisplayName, userAvatarUrl],
+  );
+
+  const value = useMemo<NotelooAuthContextValue>(
+    () => ({
+      mode: 'clerk',
+      isLoaded,
+      isSignedIn: Boolean(isSignedIn),
+      user: authUser,
+      getToken: stableGetToken,
+      devLogin,
+      signOut: stableSignOut,
+      openUserProfile: stableOpenUserProfile,
+    }),
+    [
+      isLoaded,
+      isSignedIn,
+      authUser,
+      stableGetToken,
+      devLogin,
+      stableSignOut,
+      stableOpenUserProfile,
+    ],
+  );
 
   return <NotelooAuthContext.Provider value={value}>{children}</NotelooAuthContext.Provider>;
 }
@@ -112,24 +156,40 @@ function DevAuthProvider({ children }: { children: React.ReactNode }): React.JSX
     setSession(null);
   }, []);
 
-  const getToken = useCallback(async () => session?.token ?? null, [session]);
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const getToken = useCallback(async () => sessionRef.current?.token ?? null, []);
 
-  const value: NotelooAuthContextValue = {
-    mode: 'dev',
-    isLoaded,
-    isSignedIn: Boolean(session),
-    user: session
-      ? {
-          id: session.user.userId,
-          email: session.user.email,
-          displayName: session.user.displayName,
-          avatarUrl: session.user.avatarUrl,
-        }
-      : null,
-    getToken,
-    devLogin,
-    signOut,
-  };
+  const devUserId = session?.user.userId ?? null;
+  const devUserEmail = session?.user.email ?? '';
+  const devUserDisplayName = session?.user.displayName ?? '';
+  const devUserAvatarUrl = session?.user.avatarUrl ?? null;
+
+  const devUser = useMemo(
+    () =>
+      devUserId
+        ? {
+            id: devUserId,
+            email: devUserEmail,
+            displayName: devUserDisplayName,
+            avatarUrl: devUserAvatarUrl,
+          }
+        : null,
+    [devUserId, devUserEmail, devUserDisplayName, devUserAvatarUrl],
+  );
+
+  const value = useMemo<NotelooAuthContextValue>(
+    () => ({
+      mode: 'dev',
+      isLoaded,
+      isSignedIn: Boolean(devUserId),
+      user: devUser,
+      getToken,
+      devLogin,
+      signOut,
+    }),
+    [isLoaded, devUserId, devUser, getToken, devLogin, signOut],
+  );
 
   return <NotelooAuthContext.Provider value={value}>{children}</NotelooAuthContext.Provider>;
 }
