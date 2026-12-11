@@ -24,6 +24,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Slider,
 } from '@noteloo/ui';
 import { AlertTriangle, Circle, Piano, Radio, Square, Usb } from 'lucide-react';
 import { createApiClient } from '../lib/apiClient.js';
@@ -76,6 +77,7 @@ export function LivePage(): React.JSX.Element {
   const [activeNoteNames, setActiveNoteNames] = useState<string[]>([]);
   const [pianoModel, setPianoModel] = useState<PianoModelType>('concert-grand');
   const [liveViewMode, setLiveViewMode] = useState<'3d' | '2d-88' | '2d-61'>('3d');
+  const [keyHeight2D, setKeyHeight2D] = useState(1);
 
   // Recording live performance to MIDI
   const [isRecording, setIsRecording] = useState(false);
@@ -162,6 +164,7 @@ export function LivePage(): React.JSX.Element {
     sceneCfg.piano.model = pianoModel;
     sceneCfg.camera.projection = liveViewMode === '3d' ? 'perspective' : '2d';
     sceneCfg.piano.keyCount2D = liveViewMode === '2d-61' ? 61 : 88;
+    sceneCfg.piano.keyHeight2D = keyHeight2D;
     const renderer = new NotelooSceneRenderer(canvas, sceneCfg, { interactive: true });
     renderer.setLiveNoteMode(true);
     rendererRef.current = renderer;
@@ -197,8 +200,9 @@ export function LivePage(): React.JSX.Element {
     sceneCfg.piano.model = pianoModel;
     sceneCfg.camera.projection = liveViewMode === '3d' ? 'perspective' : '2d';
     sceneCfg.piano.keyCount2D = liveViewMode === '2d-61' ? 61 : 88;
+    sceneCfg.piano.keyHeight2D = keyHeight2D;
     renderer.applySceneConfig(sceneCfg);
-  }, [pianoModel, liveViewMode]);
+  }, [pianoModel, liveViewMode, keyHeight2D]);
 
   useEffect(() => {
     const unsubDevices = midiManager.onDevicesChanged((list) => {
@@ -399,7 +403,7 @@ export function LivePage(): React.JSX.Element {
             </Button>
           </div>
 
-          {liveViewMode === '3d' && (
+          {liveViewMode === '3d' ? (
             <Select
               value={pianoModel}
               onValueChange={(v) => setPianoModel(v as PianoModelType)}
@@ -414,6 +418,22 @@ export function LivePage(): React.JSX.Element {
                 <SelectItem value="minimal-matte">Minimal Matte</SelectItem>
               </SelectContent>
             </Select>
+          ) : (
+            <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1">
+              <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Key Height</span>
+              <Slider
+                aria-label="2D Key Height"
+                className="w-24"
+                value={[keyHeight2D]}
+                min={0.4}
+                max={2.5}
+                step={0.05}
+                onValueChange={([v]) => v !== undefined && setKeyHeight2D(v)}
+              />
+              <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
+                {keyHeight2D.toFixed(2)}x
+              </span>
+            </div>
           )}
 
           {connected && (

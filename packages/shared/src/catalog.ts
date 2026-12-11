@@ -217,6 +217,7 @@ export const DEFAULT_SCENE_CONFIG: StudioSceneConfig = {
   piano: {
     model: 'concert-grand',
     keyCount2D: 88,
+    keyHeight2D: 1,
     bodyColor: '#121216',
     whiteKeyColor: '#F4F4F5',
     blackKeyColor: '#18181B',

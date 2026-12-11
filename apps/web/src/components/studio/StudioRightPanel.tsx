@@ -149,6 +149,15 @@ export function StudioRightPanel(): React.JSX.Element {
                   </SelectContent>
                 </Select>
               </div>
+              <SliderRow
+                label="2D Key Height (2D Mode)"
+                value={scene.piano.keyHeight2D ?? 1}
+                min={0.4}
+                max={2.5}
+                step={0.05}
+                suffix="x"
+                onChange={(v) => updatePiano({ keyHeight2D: v })}
+              />
               <ColorRow
                 label="Chassis Color"
                 value={scene.piano.bodyColor}

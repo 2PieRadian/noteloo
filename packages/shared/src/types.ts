@@ -88,6 +88,7 @@ export type PianoKeyCount = z.infer<typeof PianoKeyCountSchema>;
 export const PianoConfigSchema = z.object({
   model: PianoModelSchema,
   keyCount2D: PianoKeyCountSchema.default(88),
+  keyHeight2D: z.number().min(0.4).max(2.5).default(1),
   bodyColor: z.string(),
   whiteKeyColor: z.string(),
   blackKeyColor: z.string(),

@@ -34,8 +34,23 @@ const MAX_RIPPLES = 48;
 const MAX_LIVE_BARS = 256;
 const ORTHO_2D_HALF_H = 5;
 const KEY_2D_BOTTOM_Y = -5.0;
-const KEY_2D_HEIGHT = 1.7;
-const KEY_2D_TOP_Y = KEY_2D_BOTTOM_Y + KEY_2D_HEIGHT; // -3.3
+const DEFAULT_KEY_2D_HEIGHT = 1.7;
+const MIN_KEY_2D_SCALE = 0.4;
+const MAX_KEY_2D_SCALE = 2.5;
+
+export function compute2DKeyMetrics(keyHeight2D = 1): {
+  bottomY: number;
+  heightWorld: number;
+  topY: number;
+} {
+  const clamped = Math.min(MAX_KEY_2D_SCALE, Math.max(MIN_KEY_2D_SCALE, keyHeight2D));
+  const heightWorld = DEFAULT_KEY_2D_HEIGHT * clamped;
+  return {
+    bottomY: KEY_2D_BOTTOM_Y,
+    heightWorld,
+    topY: KEY_2D_BOTTOM_Y + heightWorld,
+  };
+}
 
 interface Key2DMeshEntry {
   midi: number;
@@ -552,10 +567,10 @@ export class NotelooSceneRenderer {
     const layout = getPianoLayoutForCount(keyCount);
     this.current2DTotalWidth = layout.totalWidth;
 
-    const whiteH = KEY_2D_HEIGHT;
-    const blackH = KEY_2D_HEIGHT * 0.62;
-    const whiteY = KEY_2D_BOTTOM_Y + whiteH * 0.5;
-    const blackY = KEY_2D_TOP_Y - blackH * 0.5;
+    const whiteH = 1.0;
+    const blackH = 0.62;
+    const whiteY = 0.5;
+    const blackY = 1.0 - blackH * 0.5;
 
     // Subtle dark separator backdrop behind white keys (no piano body)
     const backingMat = new THREE.MeshBasicMaterial({ color: '#09090B' });
@@ -597,7 +612,7 @@ export class NotelooSceneRenderer {
       new THREE.PlaneGeometry(layout.totalWidth, 0.032),
       this.key2DHitLineMat,
     );
-    this.key2DHitLine.position.set(0, KEY_2D_TOP_Y, 0.08);
+    this.key2DHitLine.position.set(0, 1.0, 0.08);
     this.piano2DGroup.add(this.key2DHitLine);
 
     if (!this.piano2DGroup.parent) {
@@ -606,9 +621,19 @@ export class NotelooSceneRenderer {
     this.update2DPianoScale();
   }
 
+  private get2DKeyMetrics(): { bottomY: number; heightWorld: number; topY: number } {
+    return compute2DKeyMetrics(this.config.piano.keyHeight2D ?? 1);
+  }
+
   private update2DPianoScale(): void {
     const targetWorldWidth = 2 * ORTHO_2D_HALF_H * this.currentAspect;
+    const { bottomY, heightWorld } = this.get2DKeyMetrics();
+    this.piano2DGroup.position.y = bottomY;
     this.piano2DGroup.scale.x = targetWorldWidth / Math.max(0.1, this.current2DTotalWidth);
+    this.piano2DGroup.scale.y = heightWorld;
+    if (this.key2DHitLine) {
+      this.key2DHitLine.scale.y = 1 / Math.max(0.1, heightWorld);
+    }
   }
 
   private rebuildPianoChassis(model: StudioSceneConfig['piano']['model']): void {
@@ -818,6 +843,7 @@ export class NotelooSceneRenderer {
     if (this.key2DHitLineMat) {
       this.key2DHitLineMat.color.set(next.piano.accentGlowColor);
     }
+    this.update2DPianoScale();
 
     // Note rectangle appearance uniforms (colors, background, borders, glow)
     this.noteUniforms.uIs2D.value = is2D ? 1 : 0;
@@ -1022,7 +1048,8 @@ export class NotelooSceneRenderer {
 
     const fallSpeed = is2D ? noteCfg.fallSpeed * 0.72 : noteCfg.fallSpeed;
     const lookaheadSec = 18 / Math.max(1, fallSpeed);
-    const hitY = is2D ? KEY_2D_TOP_Y : 0.32;
+    const keyTopY2D = is2D ? this.get2DKeyMetrics().topY : 0;
+    const hitY = is2D ? keyTopY2D : 0.32;
 
     if (this.liveNoteMode) {
       this.visibleNotes.length = 0;
@@ -1253,7 +1280,7 @@ export class NotelooSceneRenderer {
       }
 
       const fxX = keyGeo.x * xScale2D;
-      const fxY = is2D ? KEY_2D_TOP_Y : 0.2;
+      const fxY = is2D ? keyTopY2D : 0.2;
       const fxZ = is2D ? 0.12 : keyGeo.z;
 
       // Detect rising edge (note onset) to burst particles & ripples
@@ -1275,7 +1302,7 @@ export class NotelooSceneRenderer {
           this.rippleCursor = (this.rippleCursor + 1) % MAX_RIPPLES;
           rSlot.active = true;
           rSlot.x = fxX;
-          rSlot.z = is2D ? KEY_2D_TOP_Y : keyGeo.z;
+          rSlot.z = is2D ? keyTopY2D : keyGeo.z;
           rSlot.age = 0;
           rSlot.life = hasRipples.params.duration;
           rSlot.color.set(hasRipples.params.color);

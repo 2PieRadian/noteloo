@@ -18,6 +18,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Slider,
 } from '@noteloo/ui';
 import { Camera, Maximize2, Minimize2, Pause, Play, RotateCcw, AlertTriangle } from 'lucide-react';
 
@@ -352,6 +353,24 @@ export function StudioViewport3D({
               2D 61
             </Button>
           </div>
+
+          {project?.scene.camera.projection === '2d' && (
+            <div className="flex items-center gap-2 pl-1.5">
+              <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Key Height</span>
+              <Slider
+                aria-label="2D Key Height"
+                className="w-24"
+                value={[project.scene.piano.keyHeight2D ?? 1]}
+                min={0.4}
+                max={2.5}
+                step={0.05}
+                onValueChange={([v]) => v !== undefined && updatePiano({ keyHeight2D: v })}
+              />
+              <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
+                {(project.scene.piano.keyHeight2D ?? 1).toFixed(2)}x
+              </span>
+            </div>
+          )}
 
           {project?.scene.camera.projection !== '2d' && (
             <>

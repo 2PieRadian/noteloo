@@ -21,6 +21,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Slider,
   Tabs,
   TabsContent,
   TabsList,
@@ -337,6 +338,25 @@ export function StudioLeftPanel(): React.JSX.Element {
                 </Button>
               </div>
             </div>
+
+            {project.scene.camera.projection === '2d' && (
+              <div className="space-y-1.5 rounded-lg border border-[#292933] bg-[#09090B] p-2.5">
+                <div className="flex items-center justify-between">
+                  <Label>2D Key Height</Label>
+                  <span className="font-mono text-[11px] text-[#A1A1AA]">
+                    {(project.scene.piano.keyHeight2D ?? 1).toFixed(2)}x
+                  </span>
+                </div>
+                <Slider
+                  aria-label="2D Key Height"
+                  value={[project.scene.piano.keyHeight2D ?? 1]}
+                  min={0.4}
+                  max={2.5}
+                  step={0.05}
+                  onValueChange={([v]) => v !== undefined && updatePiano({ keyHeight2D: v })}
+                />
+              </div>
+            )}
 
             <div className="space-y-2">
               <Label>3D Piano Model</Label>

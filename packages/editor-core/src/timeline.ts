@@ -103,6 +103,11 @@ export function evaluateKeyframesAtTime(
       case 'notes.glowIntensity':
         if (typeof resolved === 'number') next.notes.glowIntensity = resolved;
         break;
+      case 'piano.keyHeight2D':
+        if (typeof resolved === 'number') {
+          next.piano.keyHeight2D = Math.min(2.5, Math.max(0.4, resolved));
+        }
+        break;
       default:
         break;
     }

@@ -4,6 +4,7 @@ import {
   DEFAULT_SCENE_CONFIG,
   DEMO_MIDI_CATALOG,
   FallingNotesConfigSchema,
+  PianoConfigSchema,
   buildDemoMidiBytes,
   repairMidiTextEncoding,
   resolveSustainedAudioNotes,
@@ -25,6 +26,7 @@ import { EffectsSimulationPool, createEffectInstance } from '@noteloo/effects-en
 import {
   NOTE_RECT_FRAGMENT,
   NOTE_RECT_VERTEX,
+  compute2DKeyMetrics,
   createRoundedNoteGeometry,
 } from '@noteloo/visual-engine';
 import { NoteRectLayoutPool } from '@noteloo/visual-engine';
@@ -474,6 +476,67 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(liveActive[0]!.topY).toBeCloseTo(hitY + 0.06 - minGap, 5);
     expect(liveActive[1]!.bottomY).toBeCloseTo(hitY + 0.06, 5);
     expect(liveActive[1]!.topY).toBeCloseTo(hitY + 0.18, 5);
+  });
+
+  it('validates, computes, stores, and keyframes customizable 2D piano key height', () => {
+    expect(DEFAULT_SCENE_CONFIG.piano.keyHeight2D).toBe(1);
+
+    const parsedDefault = PianoConfigSchema.parse({
+      model: 'concert-grand',
+      bodyColor: '#121216',
+      whiteKeyColor: '#F4F4F5',
+      blackKeyColor: '#18181B',
+      accentGlowColor: '#8B5CF6',
+      keyPressGlow: true,
+      keyGlowIntensity: 1.4,
+      keyTravelDepth: 0.16,
+      roughness: 0.22,
+      metalness: 0.45,
+      showKeyLabels: false,
+      reflectivity: 0.7,
+    });
+    expect(parsedDefault.keyCount2D).toBe(88);
+    expect(parsedDefault.keyHeight2D).toBe(1);
+
+    expect(
+      PianoConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.piano, keyHeight2D: 2.2 }).keyHeight2D,
+    ).toBe(2.2);
+    expect(() =>
+      PianoConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.piano, keyHeight2D: 0.2 }),
+    ).toThrow();
+    expect(() =>
+      PianoConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.piano, keyHeight2D: 3.0 }),
+    ).toThrow();
+
+    expect(compute2DKeyMetrics(1)).toEqual({ bottomY: -5.0, heightWorld: 1.7, topY: -3.3 });
+    expect(compute2DKeyMetrics(2).heightWorld).toBeCloseTo(3.4, 5);
+    expect(compute2DKeyMetrics(2).topY).toBeCloseTo(-1.6, 5);
+    expect(compute2DKeyMetrics(0.5).heightWorld).toBeCloseTo(0.85, 5);
+    expect(compute2DKeyMetrics(0.5).topY).toBeCloseTo(-4.15, 5);
+    expect(compute2DKeyMetrics(0.1).heightWorld).toBeCloseTo(1.7 * 0.4, 5);
+    expect(compute2DKeyMetrics(5.0).heightWorld).toBeCloseTo(1.7 * 2.5, 5);
+
+    const proj = createBlankLocalProject('u-2d-height');
+    delete (proj.scene.piano as Partial<typeof proj.scene.piano>).keyHeight2D;
+    useStudioStore.getState().loadProject(proj);
+    expect(useStudioStore.getState().project?.scene.piano.keyHeight2D).toBe(1);
+
+    useStudioStore.getState().updatePiano({ keyHeight2D: 1.75 });
+    expect(useStudioStore.getState().project?.scene.piano.keyHeight2D).toBe(1.75);
+    useStudioStore.getState().undo();
+    expect(useStudioStore.getState().project?.scene.piano.keyHeight2D).toBe(1);
+    useStudioStore.getState().redo();
+    expect(useStudioStore.getState().project?.scene.piano.keyHeight2D).toBe(1.75);
+
+    const kfResolved = evaluateKeyframesAtTime(
+      DEFAULT_SCENE_CONFIG,
+      [
+        { id: 'kh1', time: 0, property: 'piano.keyHeight2D', value: 0.8, easing: 'linear' },
+        { id: 'kh2', time: 4, property: 'piano.keyHeight2D', value: 1.6, easing: 'linear' },
+      ],
+      2,
+    );
+    expect(kfResolved.piano.keyHeight2D).toBeCloseTo(1.2, 5);
   });
 });
 

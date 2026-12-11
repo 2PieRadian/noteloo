@@ -138,6 +138,10 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     );
     const normalizedScene: StudioSceneConfig = {
       ...project.scene,
+      piano: {
+        ...DEFAULT_SCENE_CONFIG.piano,
+        ...project.scene.piano,
+      },
       notes: {
         ...DEFAULT_SCENE_CONFIG.notes,
         ...project.scene.notes,
