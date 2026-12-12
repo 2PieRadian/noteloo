@@ -31,7 +31,9 @@ import {
 import { EffectsSimulationPool, createEffectInstance } from '@noteloo/effects-engine';
 import {
   BLACK_KEY_REST_TOP_Y,
+  NOTE_3D_BACK_RAIL_FRONT_Z,
   NOTE_3D_BLACK_INSIDE_FLOOR_Y,
+  NOTE_3D_DEPTH,
   NOTE_3D_WHITE_INSIDE_FLOOR_Y,
   NOTE_COALESCE_THRESHOLD,
   NOTE_CONSECUTIVE_MIN_GAP_2D,
@@ -47,7 +49,10 @@ import {
   computeConsecutiveNoteGap,
   computeKeyPressAngle,
   createRoundedNoteGeometry,
+  isNoteMaterialOpaque,
   resolve3DNotePlacement,
+  resolve3DNoteZ,
+  resolveNoteInstanceOpacity,
   resolvePressedKeyColor,
   resolveStudioFallingNoteTopY,
 } from '@noteloo/visual-engine';
@@ -377,8 +382,21 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
   });
 
   it('defaults falling notes to simple customizable rectangles without trails or default overlays', () => {
+    expect(DEFAULT_SCENE_CONFIG.notes.colorMode).toBe('solid');
+    expect(DEFAULT_SCENE_CONFIG.notes.solidColor).toBe('#EF4444');
+    expect(DEFAULT_SCENE_CONFIG.notes.backgroundOpacity).toBe(1);
+    expect(DEFAULT_SCENE_CONFIG.notes.velocityOpacity).toBe(false);
     expect(DEFAULT_SCENE_CONFIG.notes.trailLength).toBe(0);
     expect(DEFAULT_SCENE_CONFIG.effects).toHaveLength(0);
+
+    expect(resolveNoteInstanceOpacity(false, 0.25)).toBe(1);
+    expect(resolveNoteInstanceOpacity(true, 0.5)).toBeCloseTo(0.75, 5);
+    expect(isNoteMaterialOpaque(1, false)).toBe(true);
+    expect(isNoteMaterialOpaque(0.95, false)).toBe(false);
+    expect(isNoteMaterialOpaque(1, true)).toBe(false);
+
+    const { solidColor: _omittedSolidColor, ...notesWithoutSolid } = DEFAULT_SCENE_CONFIG.notes;
+    expect(FallingNotesConfigSchema.parse(notesWithoutSolid).solidColor).toBe('#EF4444');
 
     const legacyProj = createBlankLocalProject('u-legacy');
     legacyProj.scene.effects = [
@@ -851,6 +869,15 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(cs4Hit.visible).toBe(true);
     expect(cs4Hit.bottomY).toBe(NOTE_3D_BLACK_INSIDE_FLOOR_Y);
     expect(cs4Hit.wingLift).toBe(0);
+
+    // 6. 3D falling note Z positions sit at the top/back edge of the keys flush with the back rail
+    const whiteZ = resolve3DNoteZ(false);
+    const blackZ = resolve3DNoteZ(true);
+    expect(whiteZ - NOTE_3D_DEPTH * 0.5).toBeCloseTo(NOTE_3D_BACK_RAIL_FRONT_Z, 5);
+    expect(blackZ - NOTE_3D_DEPTH * 0.5).toBeGreaterThanOrEqual(NOTE_3D_BACK_RAIL_FRONT_Z);
+    expect(whiteZ).toBeLessThan(d4.z);
+    expect(blackZ).toBeLessThan(cs4.z);
+    expect(blackZ).toBeGreaterThan(whiteZ);
   });
 
   it('synthesizes click-free, decaying, stereo-soundboard Concert Grand PCM buffers across 88 keys', () => {

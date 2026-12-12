@@ -31,6 +31,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   NOTE_3D_BLACK_TIMING_HIT_Y,
+  NOTE_3D_DEPTH,
   NOTE_3D_WHITE_TIMING_HIT_Y,
   NOTE_COALESCE_THRESHOLD,
   NOTE_CONSECUTIVE_MIN_GAP_2D,
@@ -38,7 +39,10 @@ import {
   NoteRectLayoutPool,
   buildNextSameKeyMap,
   computeConsecutiveNoteGap,
+  isNoteMaterialOpaque,
   resolve3DNotePlacement,
+  resolve3DNoteZ,
+  resolveNoteInstanceOpacity,
   resolveStudioFallingNoteTopY,
   type Note3DPlacement,
 } from './noteLayout.js';
@@ -1128,7 +1132,13 @@ export class NotelooSceneRenderer {
     this.noteUniforms.uBackgroundMode.value =
       (next.notes.backgroundMode ?? 'note') === 'custom' ? 1 : 0;
     this.noteUniforms.uBackgroundColor.value.set(next.notes.backgroundColor ?? '#121216');
-    this.noteUniforms.uBackgroundOpacity.value = next.notes.backgroundOpacity ?? 1;
+    const bgOpacity = Math.min(1, Math.max(0, next.notes.backgroundOpacity ?? 1));
+    this.noteUniforms.uBackgroundOpacity.value = bgOpacity;
+    const isOpaqueNotes = isNoteMaterialOpaque(bgOpacity, next.notes.velocityOpacity);
+    if (this.noteMaterial.transparent === isOpaqueNotes) {
+      this.noteMaterial.transparent = !isOpaqueNotes;
+      this.noteMaterial.needsUpdate = true;
+    }
     const keyRadii = resolveKeyBorderRadii(next.notes);
     this.noteUniforms.uBorderWidth.value = next.notes.borderWidth ?? 1.5;
     this.noteUniforms.uWhiteKeyBorderRadius.value = keyRadii.white;
@@ -1249,7 +1259,7 @@ export class NotelooSceneRenderer {
   private resolveNoteColor(note: MidiNote, out: THREE.Color): void {
     const { notes: noteCfg } = this.config;
     if (noteCfg.colorMode === 'solid') {
-      out.set(noteCfg.solidColor ?? '#8B5CF6');
+      out.set(noteCfg.solidColor ?? '#EF4444');
       return;
     }
     if (noteCfg.colorMode === 'hand') {
@@ -1286,8 +1296,8 @@ export class NotelooSceneRenderer {
     const { notes: noteCfg } = this.config;
     const velWidthScale = noteCfg.velocityWidth ? 0.72 + velocity * 0.45 : 1;
     const rawWidth = keyGeo.width * xScale2D * noteCfg.noteThickness * velWidthScale * 0.92;
-    const depth = is2D ? 0.06 : 0.18;
-    const zPos = is2D ? (keyGeo.isBlack ? 0.05 : 0.04) : keyGeo.z - 0.15;
+    const depth = is2D ? 0.06 : NOTE_3D_DEPTH;
+    const zPos = is2D ? (keyGeo.isBlack ? 0.05 : 0.04) : resolve3DNoteZ(keyGeo.isBlack);
 
     let x: number;
     let w: number;
@@ -1330,7 +1340,10 @@ export class NotelooSceneRenderer {
     this.dummy.updateMatrix();
     this.noteMesh.setMatrixAt(instanceIdx, this.dummy.matrix);
     this.noteMesh.setColorAt(instanceIdx, this.tempColor);
-    this.noteOpacityArray[instanceIdx] = noteCfg.velocityOpacity ? 0.5 + velocity * 0.5 : 1.0;
+    this.noteOpacityArray[instanceIdx] = resolveNoteInstanceOpacity(
+      noteCfg.velocityOpacity,
+      velocity,
+    );
     const notchOffset = instanceIdx * 4;
     this.noteNotchArray[notchOffset] = leftInset;
     this.noteNotchArray[notchOffset + 1] = rightInset;
@@ -1464,7 +1477,7 @@ export class NotelooSceneRenderer {
         if (!keyGeo) continue;
 
         if (noteCfg.colorMode === 'solid') {
-          this.tempColor.set(noteCfg.solidColor ?? '#8B5CF6');
+          this.tempColor.set(noteCfg.solidColor ?? '#EF4444');
         } else if (noteCfg.colorMode === 'hand') {
           this.tempColor.set(bar.midi < 60 ? noteCfg.leftHandColor : noteCfg.rightHandColor);
         } else if (noteCfg.colorMode === 'aurora') {
@@ -1669,7 +1682,11 @@ export class NotelooSceneRenderer {
 
       if (vel > 0.05 && hasPillars && pillarCount < MAX_PILLARS) {
         const pillarH = (is2D ? 1.8 + vel * 3.0 : 2.2 + vel * 4.5) * hasPillars.params.intensity;
-        this.dummy.position.set(fxX, fxY + pillarH * 0.5, is2D ? 0.03 : keyGeo.z - 0.15);
+        this.dummy.position.set(
+          fxX,
+          fxY + pillarH * 0.5,
+          is2D ? 0.03 : resolve3DNoteZ(keyGeo.isBlack),
+        );
         this.dummy.rotation.set(0, 0, 0);
         this.dummy.scale.set(
           hasPillars.params.size * (is2D ? 0.65 : 1),

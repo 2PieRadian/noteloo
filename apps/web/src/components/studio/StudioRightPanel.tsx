@@ -328,7 +328,7 @@ export function StudioRightPanel(): React.JSX.Element {
                 {scene.notes.colorMode === 'solid' && (
                   <ColorRow
                     label="Rectangle Color"
-                    value={scene.notes.solidColor ?? '#8B5CF6'}
+                    value={scene.notes.solidColor ?? '#EF4444'}
                     onChange={(v) => updateNotes({ solidColor: v })}
                   />
                 )}

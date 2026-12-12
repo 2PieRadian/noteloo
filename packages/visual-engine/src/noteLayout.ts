@@ -6,9 +6,35 @@ export const NOTE_3D_WHITE_INSIDE_FLOOR_Y = 0.02;
 export const NOTE_3D_BLACK_TIMING_HIT_Y = 0.27;
 export const NOTE_3D_BLACK_INSIDE_FLOOR_Y = 0.16;
 export const NOTE_3D_BLACK_KEY_SIDE_CLEARANCE = 0.002;
+export const NOTE_3D_DEPTH = 0.18;
+export const NOTE_3D_BACK_RAIL_FRONT_Z = -0.72;
 export const NOTE_CONSECUTIVE_MIN_GAP_2D = 0.15;
 export const NOTE_CONSECUTIVE_MIN_GAP_3D = 0.2;
 export const NOTE_COALESCE_THRESHOLD = 0.004;
+
+/**
+ * Resolves the 3D Z center position for a falling or live note bar so its back
+ * sits flush against the back rail at the top (hinge end) of the piano keys.
+ */
+export function resolve3DNoteZ(isBlack: boolean): number {
+  return NOTE_3D_BACK_RAIL_FRONT_Z + NOTE_3D_DEPTH * 0.5 + (isBlack ? 0.02 : 0);
+}
+
+/**
+ * Resolves per-instance note opacity multiplier. When velocity opacity is
+ * disabled, returns 1.0 so `backgroundOpacity` controls exact rectangle opacity.
+ */
+export function resolveNoteInstanceOpacity(velocityOpacity: boolean, velocity: number): number {
+  return velocityOpacity ? 0.5 + velocity * 0.5 : 1.0;
+}
+
+/**
+ * Returns true when falling note rectangles are guaranteed 100% opaque so the
+ * WebGL shader material can render without alpha blending.
+ */
+export function isNoteMaterialOpaque(backgroundOpacity: number, velocityOpacity: boolean): boolean {
+  return backgroundOpacity >= 0.999 && !velocityOpacity;
+}
 
 export interface Note3DPlacement {
   visible: boolean;

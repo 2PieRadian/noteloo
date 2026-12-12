@@ -240,12 +240,12 @@ export const DEFAULT_SCENE_CONFIG: StudioSceneConfig = {
     noteLengthScale: 1.0,
     glowIntensity: 1.0,
     trailLength: 0,
-    velocityOpacity: true,
+    velocityOpacity: false,
     velocityWidth: false,
     leftHandColor: '#22D3EE',
     rightHandColor: '#8B5CF6',
-    solidColor: '#8B5CF6',
-    colorMode: 'hand',
+    solidColor: '#EF4444',
+    colorMode: 'solid',
     backgroundMode: 'note',
     backgroundColor: '#121216',
     backgroundOpacity: 1,
@@ -322,7 +322,13 @@ export const BUILTIN_PRESETS: VisualizerPreset[] = [
     category: 'aurora',
     isPublic: true,
     downloads: 1840,
-    scene: DEFAULT_SCENE_CONFIG,
+    scene: {
+      ...DEFAULT_SCENE_CONFIG,
+      notes: {
+        ...DEFAULT_SCENE_CONFIG.notes,
+        colorMode: 'hand',
+      },
+    },
     createdAt: '2026-01-15T00:00:00.000Z',
   },
   {
@@ -392,6 +398,7 @@ export const BUILTIN_PRESETS: VisualizerPreset[] = [
       notes: {
         ...DEFAULT_SCENE_CONFIG.notes,
         style: 'beveled-prism',
+        colorMode: 'hand',
         leftHandColor: '#F59E0B',
         rightHandColor: '#EF4444',
       },

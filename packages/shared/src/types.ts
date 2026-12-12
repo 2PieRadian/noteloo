@@ -128,7 +128,7 @@ export const FallingNotesConfigSchema = z.object({
   velocityWidth: z.boolean(),
   leftHandColor: z.string(),
   rightHandColor: z.string(),
-  solidColor: z.string().default('#8B5CF6'),
+  solidColor: z.string().default('#EF4444'),
   colorMode: z.enum(['track', 'hand', 'pitch-gradient', 'aurora', 'solid']),
   backgroundMode: z.enum(['note', 'custom']).default('note'),
   backgroundColor: z.string().default('#121216'),
