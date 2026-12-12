@@ -1,30 +1,57 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { computeMidiEnergyPeaks, PianoAudioEngine } from '@noteloo/audio-engine';
 import { useStudioStore } from '@noteloo/editor-core';
-import { buildMidiIndex } from '@noteloo/midi-engine';
+import { buildMidiIndex, getMidiBpmAtTime } from '@noteloo/midi-engine';
 import {
   Badge,
   Button,
+  Input,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   ScrollArea,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
   Slider,
 } from '@noteloo/ui';
 import {
   ChevronDown,
   ChevronUp,
   Diamond,
+  Gauge,
+  Minus,
   Pause,
   Play,
+  Plus,
   Repeat,
+  RotateCcw,
   Square,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { notifyToast } from '../../lib/toast.js';
+
+function MetronomeIcon({ className }: { className?: string }): React.JSX.Element {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M5 20h14l-3.5-15h-7L5 20z" />
+      <path d="M12 16l5-10" />
+      <circle cx="15" cy="10" r="1.3" fill="currentColor" stroke="none" />
+      <path d="M8.5 16h7" />
+    </svg>
+  );
+}
 
 function formatTimecode(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -44,9 +71,11 @@ export function StudioTimeline({
 }): React.JSX.Element {
   const project = useStudioStore((s) => s.project);
   const isPlaying = useStudioStore((s) => s.isPlaying);
+  const metronomeEnabled = useStudioStore((s) => s.metronomeEnabled);
   const bottomPanelOpen = useStudioStore((s) => s.bottomPanelOpen);
   const timelineZoom = useStudioStore((s) => s.timelineZoom);
   const setPlaying = useStudioStore((s) => s.setPlaying);
+  const toggleMetronome = useStudioStore((s) => s.toggleMetronome);
   const setPlayheadSec = useStudioStore((s) => s.setPlayheadSec);
   const togglePanel = useStudioStore((s) => s.togglePanel);
   const setTimelineZoom = useStudioStore((s) => s.setTimelineZoom);
@@ -68,6 +97,38 @@ export function StudioTimeline({
   currentTimeRef.current = clampedSec;
 
   const [hoverPreview, setHoverPreview] = useState<{ sec: number; pct: number } | null>(null);
+  const [tempoOpen, setTempoOpen] = useState(false);
+
+  const midiBpmAtPlayhead = useMemo(
+    () => getMidiBpmAtTime(project?.midi ?? null, clampedSec),
+    [project?.midi, clampedSec],
+  );
+  const playbackRate = project?.scene.audio.playbackRate ?? 1;
+  const effectiveBpm = Math.max(1, Math.round(midiBpmAtPlayhead * playbackRate));
+  const minBpm = Math.max(15, Math.round(midiBpmAtPlayhead * 0.25));
+  const maxBpm = Math.min(480, Math.round(midiBpmAtPlayhead * 2));
+  const [tempoDraft, setTempoDraft] = useState(String(effectiveBpm));
+
+  useEffect(() => {
+    setTempoDraft(String(effectiveBpm));
+  }, [effectiveBpm]);
+
+  const applyPlaybackRate = useCallback(
+    (rate: number) => {
+      const clampedRate = Math.min(2, Math.max(0.25, Number(rate.toFixed(3))));
+      updateAudio({ playbackRate: clampedRate });
+      audioEngine.setPlaybackRate(clampedRate);
+    },
+    [audioEngine, updateAudio],
+  );
+
+  const applyTargetBpm = useCallback(
+    (targetBpm: number) => {
+      const clampedBpm = Math.min(maxBpm, Math.max(minBpm, targetBpm));
+      applyPlaybackRate(clampedBpm / midiBpmAtPlayhead);
+    },
+    [applyPlaybackRate, maxBpm, midiBpmAtPlayhead, minBpm],
+  );
 
   const seekTo = useCallback(
     (sec: number) => {
@@ -222,25 +283,144 @@ export function StudioTimeline({
             Loop
           </Button>
 
+          <Popover open={tempoOpen} onOpenChange={setTempoOpen}>
+            <PopoverTrigger asChild>
+              <Button
+                size="sm"
+                variant={Math.abs(playbackRate - 1) > 0.005 ? 'cyan' : 'secondary'}
+                className="h-7 px-2 gap-1 text-[11px] font-mono"
+                title={`Tempo: ${effectiveBpm} BPM (MIDI base: ${Math.round(midiBpmAtPlayhead)} BPM)`}
+              >
+                <Gauge className="h-3 w-3" />
+                {effectiveBpm} BPM
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-64 space-y-3 p-3 noteloo-interactive">
+              <div className="flex items-center justify-between">
+                <span className="font-display text-xs font-semibold text-[#E4E4E7]">
+                  Tempo (BPM)
+                </span>
+                <span className="font-mono text-[10px] text-[#A1A1AA]">
+                  MIDI {Math.round(midiBpmAtPlayhead)} · {project.midi?.timeSignature.join('/') ?? '4/4'}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="icon-sm"
+                  variant="secondary"
+                  onClick={() => applyTargetBpm(effectiveBpm - 5)}
+                  aria-label="Decrease tempo by 5 BPM"
+                  title="-5 BPM"
+                >
+                  <Minus className="h-3 w-3" />
+                </Button>
+                <Input
+                  type="number"
+                  min={minBpm}
+                  max={maxBpm}
+                  value={tempoDraft}
+                  aria-label="Tempo BPM"
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setTempoDraft(raw);
+                    const parsed = Number(raw);
+                    if (Number.isFinite(parsed) && parsed >= minBpm && parsed <= maxBpm) {
+                      applyTargetBpm(parsed);
+                    }
+                  }}
+                  onBlur={() => {
+                    const parsed = Number(tempoDraft);
+                    if (Number.isFinite(parsed) && parsed > 0) {
+                      applyTargetBpm(parsed);
+                    } else {
+                      setTempoDraft(String(effectiveBpm));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const parsed = Number(tempoDraft);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        applyTargetBpm(parsed);
+                      }
+                      setTempoOpen(false);
+                    }
+                  }}
+                  className="h-7 flex-1 text-center font-mono text-xs"
+                />
+                <Button
+                  size="icon-sm"
+                  variant="secondary"
+                  onClick={() => applyTargetBpm(effectiveBpm + 5)}
+                  aria-label="Increase tempo by 5 BPM"
+                  title="+5 BPM"
+                >
+                  <Plus className="h-3 w-3" />
+                </Button>
+              </div>
+
+              <Slider
+                value={[effectiveBpm]}
+                min={minBpm}
+                max={maxBpm}
+                step={1}
+                onValueChange={([val]) => {
+                  if (typeof val === 'number') {
+                    applyTargetBpm(val);
+                  }
+                }}
+                aria-label="Tempo BPM slider"
+              />
+
+              <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
+                <span className="font-mono">{minBpm} BPM</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-2 gap-1 text-[10px]"
+                  disabled={Math.abs(playbackRate - 1) <= 0.005}
+                  onClick={() => applyPlaybackRate(1)}
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  Reset ({Math.round(midiBpmAtPlayhead)})
+                </Button>
+                <span className="font-mono">{maxBpm} BPM</span>
+              </div>
+            </PopoverContent>
+          </Popover>
+
           <Select
-            value={String(project.scene.audio.playbackRate)}
-            onValueChange={(v) => {
-              const rate = Number(v);
-              updateAudio({ playbackRate: rate });
-              audioEngine.setPlaybackRate(rate);
-            }}
+            value={String(playbackRate)}
+            onValueChange={(v) => applyPlaybackRate(Number(v))}
           >
-            <SelectTrigger className="h-7 w-20 text-[11px] font-mono">
-              <SelectValue />
+            <SelectTrigger className="h-7 w-[72px] text-[11px] font-mono">
+              <span>{Number(playbackRate.toFixed(2))}x</span>
             </SelectTrigger>
             <SelectContent>
+              <SelectItem value="0.25">0.25x</SelectItem>
               <SelectItem value="0.5">0.5x</SelectItem>
               <SelectItem value="0.75">0.75x</SelectItem>
               <SelectItem value="1">1.0x</SelectItem>
               <SelectItem value="1.25">1.25x</SelectItem>
               <SelectItem value="1.5">1.5x</SelectItem>
+              <SelectItem value="2">2.0x</SelectItem>
             </SelectContent>
           </Select>
+
+          <Button
+            size="sm"
+            variant={metronomeEnabled ? 'cyan' : 'ghost'}
+            className="h-7 px-2 gap-1 text-[11px]"
+            onClick={() => {
+              void audioEngine.ensureStarted(project.scene.audio);
+              toggleMetronome();
+            }}
+            title={`Metronome synced to MIDI tempo (${effectiveBpm} BPM · ${project.midi?.timeSignature.join('/') ?? '4/4'})`}
+            aria-pressed={metronomeEnabled}
+          >
+            <MetronomeIcon className="h-3 w-3" />
+            Metronome
+          </Button>
 
           <Button
             size="sm"

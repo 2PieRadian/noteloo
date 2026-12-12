@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { PianoAudioEngine } from '@noteloo/audio-engine';
 import { evaluateKeyframesAtTime, useStudioStore } from '@noteloo/editor-core';
-import { buildMidiIndex } from '@noteloo/midi-engine';
+import { buildMidiIndex, buildMidiMetronomeBeats } from '@noteloo/midi-engine';
 import type { CameraPresetId, QualityLevel } from '@noteloo/shared';
 import {
   CAMERA_PRESETS,
@@ -52,6 +52,7 @@ export function StudioViewport3D({
 
   const project = useStudioStore((s) => s.project);
   const isPlaying = useStudioStore((s) => s.isPlaying);
+  const metronomeEnabled = useStudioStore((s) => s.metronomeEnabled);
   const quality = useStudioStore((s) => s.quality);
   const setPlaying = useStudioStore((s) => s.setPlaying);
   const setPlayheadSec = useStudioStore((s) => s.setPlayheadSec);
@@ -74,10 +75,22 @@ export function StudioViewport3D({
     () => (project?.midi ? buildMidiIndex(project.midi) : null),
     [project?.midi],
   );
+  const metronomeBeats = useMemo(
+    () => buildMidiMetronomeBeats(project?.midi ?? null, project?.duration ?? 0),
+    [project?.midi, project?.duration],
+  );
   const midiIndexRef = useRef(midiIndex);
   isPlayingRef.current = isPlaying;
   projectRef.current = project;
   midiIndexRef.current = midiIndex;
+
+  useEffect(() => {
+    audioEngine.setMetronomeBeats(metronomeBeats);
+  }, [audioEngine, metronomeBeats]);
+
+  useEffect(() => {
+    audioEngine.setMetronomeEnabled(metronomeEnabled);
+  }, [audioEngine, metronomeEnabled]);
 
   useEffect(() => {
     void detectGraphicsCapabilities().then(setCaps);
@@ -156,6 +169,28 @@ export function StudioViewport3D({
     let fpsAccum = 0;
     let frameCount = 0;
 
+    const syncPlaybackBounds = (rawTime: number): number => {
+      const proj = projectRef.current;
+      if (!proj) return rawTime;
+      let nextTime = rawTime;
+      if (proj.loopEnabled && proj.loopEnd > proj.loopStart && nextTime >= proj.loopEnd) {
+        nextTime = proj.loopStart;
+        const idx = midiIndexRef.current ?? buildMidiIndex(proj.midi);
+        audioEngine.seek(nextTime, idx.audioNotes);
+      } else if (nextTime >= proj.duration) {
+        audioEngine.pausePlayback();
+        nextTime = proj.duration;
+        useStudioStore.getState().setPlaying(false);
+      }
+      songTimeRef.current = nextTime;
+      return nextTime;
+    };
+
+    audioEngine.setPlaybackTickHandler((songTime) => {
+      if (!isPlayingRef.current) return;
+      syncPlaybackBounds(songTime);
+    });
+
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
@@ -166,18 +201,7 @@ export function StudioViewport3D({
 
       if (isPlayingRef.current) {
         audioEngine.pumpLookahead();
-        let nextTime = audioEngine.getCurrentSongTime();
-
-        if (proj.loopEnabled && proj.loopEnd > proj.loopStart && nextTime >= proj.loopEnd) {
-          nextTime = proj.loopStart;
-          const idx = buildMidiIndex(proj.midi);
-          audioEngine.seek(nextTime, idx.audioNotes);
-        } else if (nextTime >= proj.duration) {
-          audioEngine.pausePlayback();
-          nextTime = proj.duration;
-          useStudioStore.getState().setPlaying(false);
-        }
-        songTimeRef.current = nextTime;
+        syncPlaybackBounds(audioEngine.getCurrentSongTime());
       }
 
       if (proj.keyframes.length > 0) {
@@ -213,6 +237,7 @@ export function StudioViewport3D({
     rafId = requestAnimationFrame(tick);
 
     return () => {
+      audioEngine.setPlaybackTickHandler(null);
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
       renderer?.dispose();

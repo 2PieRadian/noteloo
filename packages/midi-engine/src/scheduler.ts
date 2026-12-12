@@ -20,6 +20,118 @@ export interface FlattenedMidiIndex {
   maxNoteDuration: number;
 }
 
+export interface MetronomeBeat {
+  time: number;
+  beatIndex: number;
+  beatInBar: number;
+  isDownbeat: boolean;
+  bpm: number;
+}
+
+/**
+ * Returns the active MIDI tempo (BPM) at the given song timestamp.
+ */
+export function getMidiBpmAtTime(midi: ParsedMidi | null, songTime: number): number {
+  if (!midi) return 120;
+  const fallback = midi.bpm > 0 ? midi.bpm : 120;
+  if (!midi.tempos || midi.tempos.length === 0) return fallback;
+
+  const sorted = [...midi.tempos]
+    .filter((t) => t.bpm > 0)
+    .sort((a, b) => a.time - b.time);
+  if (sorted.length === 0) return fallback;
+
+  let active = sorted[0]!.bpm;
+  for (const t of sorted) {
+    if (t.time <= songTime + 1e-6) {
+      active = t.bpm;
+    } else {
+      break;
+    }
+  }
+  return active;
+}
+
+/**
+ * Generates phase-continuous metronome beat timestamps locked to the MIDI's tempo map and time signature.
+ */
+export function buildMidiMetronomeBeats(
+  midi: ParsedMidi | null,
+  totalDuration?: number,
+): MetronomeBeat[] {
+  const dur = Math.max(0, totalDuration ?? midi?.duration ?? 0);
+  if (dur <= 0) return [];
+
+  const numerator = Math.max(1, midi?.timeSignature?.[0] ?? 4);
+  const denominator = Math.max(1, midi?.timeSignature?.[1] ?? 4);
+  const beatQuarters = 4 / denominator;
+  const baseBpm = midi && midi.bpm > 0 ? midi.bpm : 120;
+
+  const rawTempos = (midi?.tempos ?? [])
+    .filter((t) => t.bpm > 0 && t.time >= 0)
+    .sort((a, b) => a.time - b.time);
+
+  const tempos: Array<{ time: number; bpm: number }> = [];
+  for (const t of rawTempos) {
+    const last = tempos[tempos.length - 1];
+    if (last && Math.abs(last.time - t.time) < 1e-5) {
+      last.bpm = t.bpm;
+    } else {
+      tempos.push({ time: t.time, bpm: t.bpm });
+    }
+  }
+  if (tempos.length === 0) {
+    tempos.push({ time: 0, bpm: baseBpm });
+  } else if (tempos[0]!.time > 1e-5) {
+    tempos.unshift({ time: 0, bpm: baseBpm });
+  }
+
+  const beats: MetronomeBeat[] = [];
+  let cursor = 0;
+  let beatIndex = 0;
+  let remainingBeatFrac = 1;
+  const maxBeats = 25000;
+
+  for (let segIdx = 0; segIdx < tempos.length && beatIndex < maxBeats; segIdx++) {
+    const seg = tempos[segIdx]!;
+    if (seg.time > dur + 1e-6) break;
+
+    const hasNext = segIdx + 1 < tempos.length && tempos[segIdx + 1]!.time <= dur + 1e-6;
+    const segEnd = hasNext ? tempos[segIdx + 1]!.time : dur;
+    const secPerBeat = (60 / seg.bpm) * beatQuarters;
+    if (secPerBeat <= 0) continue;
+
+    while (cursor <= segEnd + 1e-6 && beatIndex < maxBeats) {
+      if (remainingBeatFrac >= 1 - 1e-7) {
+        beats.push({
+          time: Number(cursor.toFixed(4)),
+          beatIndex,
+          beatInBar: (beatIndex % numerator) + 1,
+          isDownbeat: beatIndex % numerator === 0,
+          bpm: seg.bpm,
+        });
+        beatIndex += 1;
+        remainingBeatFrac = 1;
+      }
+
+      const nextBeatTime = cursor + remainingBeatFrac * secPerBeat;
+      if (nextBeatTime <= segEnd + 1e-6) {
+        cursor = nextBeatTime;
+        remainingBeatFrac = 1;
+      } else {
+        if (hasNext) {
+          const elapsedFrac = Math.max(0, (segEnd - cursor) / secPerBeat);
+          remainingBeatFrac = Math.max(0, remainingBeatFrac - elapsedFrac);
+          cursor = segEnd;
+        }
+        break;
+      }
+    }
+  }
+
+  return beats;
+}
+
 export function buildMidiIndex(midi: ParsedMidi | null): FlattenedMidiIndex {
   if (!midi) {
     return { notes: [], audioNotes: [], trackByIndex: new Map(), maxNoteDuration: 0 };

@@ -40,6 +40,7 @@ export interface StudioStoreState {
 
   // Transport (note: high-frequency frame time lives in mutableClock; playheadSec is synced cleanly for UI)
   isPlaying: boolean;
+  metronomeEnabled: boolean;
   playheadSec: number;
   quality: QualityLevel;
   selection: StudioSelection;
@@ -60,6 +61,8 @@ export interface StudioStoreState {
   setTitle: (title: string) => void;
   setMidi: (midi: ParsedMidi) => void;
   setPlaying: (playing: boolean) => void;
+  setMetronomeEnabled: (enabled: boolean) => void;
+  toggleMetronome: () => void;
   setPlayheadSec: (sec: number) => void;
   setQuality: (q: QualityLevel) => void;
   setSelection: (sel: StudioSelection) => void;
@@ -123,6 +126,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   saveStatus: 'saved',
   lastSavedAt: null,
   isPlaying: false,
+  metronomeEnabled: false,
   playheadSec: 0,
   quality: 'high',
   selection: { kind: 'piano' },
@@ -242,6 +246,8 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     }),
 
   setPlaying: (isPlaying) => set({ isPlaying }),
+  setMetronomeEnabled: (metronomeEnabled) => set({ metronomeEnabled }),
+  toggleMetronome: () => set((s) => ({ metronomeEnabled: !s.metronomeEnabled })),
   setPlayheadSec: (playheadSec) => set({ playheadSec: Math.max(0, playheadSec) }),
   setQuality: (quality) => set({ quality }),
   setSelection: (selection) => set({ selection }),

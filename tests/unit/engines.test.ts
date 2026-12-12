@@ -23,6 +23,8 @@ import {
   PIANO_WHITE_KEY_DEPTH,
   WebMidiManager,
   buildMidiIndex,
+  buildMidiMetronomeBeats,
+  getMidiBpmAtTime,
   getPianoLayoutForCount,
   midiToNoteName,
   parseMidiArrayBuffer,
@@ -1153,6 +1155,28 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     useStudioStore.getState().updatePiano({ customLeftHandPressedColor: false });
     scene = useStudioStore.getState().project!.scene;
     expect(scene.piano.leftHandAccentGlowColor).toBe('#111827');
+  });
+
+  it('generates phase-continuous metronome beats locked to MIDI tempo map and time signature', () => {
+    const bytes = buildDemoMidiBytes('demo-midnight-nocturne');
+    const baseMidi = parseMidiArrayBuffer(bytes.buffer.slice(0) as ArrayBuffer, 'nocturne.mid');
+    const multiTempoMidi: ParsedMidi = {
+      ...baseMidi,
+      bpm: 120,
+      timeSignature: [3, 4],
+      tempos: [
+        { time: 0, ticks: 0, bpm: 120 },
+        { time: 0.75, ticks: 720, bpm: 60 },
+      ],
+    };
+
+    expect(getMidiBpmAtTime(multiTempoMidi, 0.25)).toBe(120);
+    expect(getMidiBpmAtTime(multiTempoMidi, 1.5)).toBe(60);
+
+    const beats = buildMidiMetronomeBeats(multiTempoMidi, 2.75);
+    expect(beats.map((b) => b.time)).toEqual([0, 0.5, 1.25, 2.25]);
+    expect(beats.map((b) => b.isDownbeat)).toEqual([true, false, false, true]);
+    expect(beats.map((b) => b.beatInBar)).toEqual([1, 2, 3, 1]);
   });
 });
 

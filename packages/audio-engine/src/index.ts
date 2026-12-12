@@ -72,6 +72,19 @@ export class PianoAudioEngine {
   private sustainDown = false;
   private readonly sustainedFreqs = new Set<number>();
 
+  // Background scheduler so playback continues uninterrupted when browser tabs switch
+  private schedulerWorker: Worker | null = null;
+  private schedulerWorkerUrl: string | null = null;
+  private schedulerIntervalId: ReturnType<typeof setInterval> | null = null;
+  private visibilityListener: (() => void) | null = null;
+  private playbackTickHandler: ((songTime: number) => void) | null = null;
+
+  // Tempo-synced metronome
+  private metronomeEnabled = false;
+  private metronomeBeats: Array<{ time: number; isDownbeat: boolean }> = [];
+  private scheduledMetronomeIndex = 0;
+  private metronomeGain: GainNode | null = null;
+
   async ensureStarted(config: AudioEngineConfig): Promise<void> {
     if (this.initialized) {
       this.applyConfig(config);
@@ -204,6 +217,160 @@ export class PianoAudioEngine {
     return this.anchorSongTime + (now - this.anchorAudioTime) * this.playbackRate;
   }
 
+  setPlaybackTickHandler(handler: ((songTime: number) => void) | null): void {
+    this.playbackTickHandler = handler;
+  }
+
+  setMetronomeEnabled(enabled: boolean): void {
+    this.metronomeEnabled = enabled;
+    if (enabled && this.isPlaying) {
+      this.scheduledMetronomeIndex = this.findTimeStartIndex(
+        this.metronomeBeats,
+        this.getCurrentSongTime(),
+      );
+    }
+  }
+
+  setMetronomeBeats(beats: Array<{ time: number; isDownbeat: boolean }>): void {
+    this.metronomeBeats = beats;
+    if (this.isPlaying) {
+      this.scheduledMetronomeIndex = this.findTimeStartIndex(
+        this.metronomeBeats,
+        this.getCurrentSongTime(),
+      );
+    }
+  }
+
+  private scheduleMetronomeClick(atAudioTime: number, isDownbeat: boolean): void {
+    const rawCtx = Tone.getContext().rawContext as AudioContext | undefined;
+    if (!rawCtx || typeof rawCtx.createOscillator !== 'function') return;
+
+    if (!this.metronomeGain) {
+      this.metronomeGain = rawCtx.createGain();
+      this.metronomeGain.gain.value = 0.45;
+      this.metronomeGain.connect(rawCtx.destination);
+    }
+
+    const masterVol = this.gain?.gain.value ?? 0.85;
+    if (masterVol <= 0.001) return;
+    this.metronomeGain.gain.value = 0.45 * Math.min(1.4, Math.max(0.3, masterVol));
+
+    const osc = rawCtx.createOscillator();
+    const env = rawCtx.createGain();
+    osc.type = 'triangle';
+
+    const startFreq = isDownbeat ? 1320 : 880;
+    const endFreq = isDownbeat ? 880 : 600;
+    const peakGain = isDownbeat ? 0.72 : 0.42;
+    const dur = isDownbeat ? 0.036 : 0.028;
+
+    osc.frequency.setValueAtTime(startFreq, atAudioTime);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, atAudioTime + dur * 0.7);
+
+    env.gain.setValueAtTime(0.0001, atAudioTime);
+    env.gain.linearRampToValueAtTime(peakGain, atAudioTime + 0.002);
+    env.gain.exponentialRampToValueAtTime(0.0001, atAudioTime + dur);
+
+    osc.connect(env);
+    env.connect(this.metronomeGain);
+
+    osc.start(atAudioTime);
+    osc.stop(atAudioTime + dur + 0.008);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        env.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    };
+  }
+
+  private getAdaptiveLookaheadSec(): number {
+    if (typeof document !== 'undefined' && document.hidden) {
+      return 0.8;
+    }
+    return 0.18;
+  }
+
+  private resumeContextIfSuspended(): void {
+    try {
+      const raw = Tone.getContext().rawContext as AudioContext | undefined;
+      if (raw && raw.state === 'suspended' && typeof raw.resume === 'function') {
+        void raw.resume();
+      }
+    } catch {
+      // Ignore context state errors in non-browser environments
+    }
+  }
+
+  private runBackgroundTick = (): void => {
+    if (!this.isPlaying) return;
+    this.resumeContextIfSuspended();
+    this.pumpLookahead(this.getAdaptiveLookaheadSec());
+    if (this.isPlaying && this.playbackTickHandler) {
+      this.playbackTickHandler(this.getCurrentSongTime());
+    }
+  };
+
+  private startBackgroundScheduler(): void {
+    this.stopBackgroundScheduler();
+
+    if (typeof document !== 'undefined' && !this.visibilityListener) {
+      this.visibilityListener = () => {
+        if (!this.isPlaying) return;
+        this.resumeContextIfSuspended();
+        this.pumpLookahead(this.getAdaptiveLookaheadSec());
+      };
+      document.addEventListener('visibilitychange', this.visibilityListener);
+    }
+
+    if (
+      typeof Worker !== 'undefined' &&
+      typeof Blob !== 'undefined' &&
+      typeof URL !== 'undefined' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
+      try {
+        const blob = new Blob(
+          ['let id = setInterval(() => postMessage(0), 50); self.onclose = () => clearInterval(id);'],
+          { type: 'application/javascript' },
+        );
+        const url = URL.createObjectURL(blob);
+        const worker = new Worker(url);
+        worker.onmessage = () => {
+          this.runBackgroundTick();
+        };
+        this.schedulerWorker = worker;
+        this.schedulerWorkerUrl = url;
+        return;
+      } catch {
+        // Fall through to setInterval fallback if Blob Workers are blocked by CSP
+      }
+    }
+
+    this.schedulerIntervalId = globalThis.setInterval(this.runBackgroundTick, 50);
+  }
+
+  private stopBackgroundScheduler(): void {
+    if (this.schedulerWorker) {
+      this.schedulerWorker.terminate();
+      this.schedulerWorker = null;
+    }
+    if (this.schedulerWorkerUrl) {
+      URL.revokeObjectURL(this.schedulerWorkerUrl);
+      this.schedulerWorkerUrl = null;
+    }
+    if (this.schedulerIntervalId !== null) {
+      globalThis.clearInterval(this.schedulerIntervalId);
+      this.schedulerIntervalId = null;
+    }
+    if (this.visibilityListener && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityListener);
+      this.visibilityListener = null;
+    }
+  }
+
   startPlayback(notes: AudioPlayableNote[], startSongTime: number, playbackRate: number): void {
     this.activeNotes = notes;
     this.playbackRate = playbackRate;
@@ -211,11 +378,16 @@ export class PianoAudioEngine {
     this.anchorAudioTime = Tone.getContext().currentTime;
     this.isPlaying = true;
     this.scheduledNextIndex = this.findStartIndex(notes, startSongTime);
+    this.scheduledMetronomeIndex = this.findTimeStartIndex(this.metronomeBeats, startSongTime);
+    this.resumeContextIfSuspended();
+    this.pumpLookahead(this.getAdaptiveLookaheadSec());
+    this.startBackgroundScheduler();
   }
 
   pausePlayback(): number {
     const pos = this.getCurrentSongTime();
     this.isPlaying = false;
+    this.stopBackgroundScheduler();
     this.anchorSongTime = pos;
     this.grandPiano?.releaseAll();
     this.synth?.releaseAll();
@@ -228,6 +400,7 @@ export class PianoAudioEngine {
     this.grandPiano?.releaseAll();
     this.synth?.releaseAll();
     this.scheduledNextIndex = this.findStartIndex(notes, songTime);
+    this.scheduledMetronomeIndex = this.findTimeStartIndex(this.metronomeBeats, songTime);
   }
 
   setPlaybackRate(rate: number): void {
@@ -243,7 +416,7 @@ export class PianoAudioEngine {
    * Schedules notes directly onto the Web Audio clock 140ms ahead for rock-solid timing.
    */
   pumpLookahead(lookaheadSec = 0.14): void {
-    if (!this.isPlaying || (!this.grandPiano && !this.synth) || this.activeNotes.length === 0) {
+    if (!this.isPlaying || (!this.grandPiano && !this.synth)) {
       return;
     }
     const nowAudio = Tone.getContext().currentTime;
@@ -264,6 +437,17 @@ export class PianoAudioEngine {
         this.synth.triggerAttackRelease(freq, durAudio, triggerAudioTime, note.velocity);
       }
       this.scheduledNextIndex += 1;
+    }
+
+    if (this.metronomeEnabled && this.metronomeBeats.length > 0) {
+      while (this.scheduledMetronomeIndex < this.metronomeBeats.length) {
+        const beat = this.metronomeBeats[this.scheduledMetronomeIndex]!;
+        if (beat.time > horizonSong) break;
+        const deltaSong = Math.max(0, beat.time - songNow);
+        const triggerAudioTime = nowAudio + deltaSong / this.playbackRate;
+        this.scheduleMetronomeClick(triggerAudioTime, beat.isDownbeat);
+        this.scheduledMetronomeIndex += 1;
+      }
     }
   }
 
@@ -312,7 +496,15 @@ export class PianoAudioEngine {
 
   dispose(): void {
     this.isPlaying = false;
+    this.stopBackgroundScheduler();
+    this.playbackTickHandler = null;
     this.disposeActiveInstrument();
+    try {
+      this.metronomeGain?.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    this.metronomeGain = null;
     this.eq?.dispose();
     this.reverb?.dispose();
     this.gain?.dispose();
@@ -323,15 +515,19 @@ export class PianoAudioEngine {
     this.startPromise = null;
   }
 
-  private findStartIndex(notes: AudioPlayableNote[], songTime: number): number {
+  private findTimeStartIndex(items: ReadonlyArray<{ time: number }>, songTime: number): number {
     let lo = 0;
-    let hi = notes.length;
+    let hi = items.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (notes[mid]!.time < songTime - 0.01) lo = mid + 1;
+      if (items[mid]!.time < songTime - 0.01) lo = mid + 1;
       else hi = mid;
     }
     return lo;
+  }
+
+  private findStartIndex(notes: AudioPlayableNote[], songTime: number): number {
+    return this.findTimeStartIndex(notes, songTime);
   }
 }
 

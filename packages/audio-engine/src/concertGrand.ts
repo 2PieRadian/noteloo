@@ -746,6 +746,12 @@ export class ConcertGrandInstrument {
 
   private dampVoice(voice: ActiveVoice, atTime: number, releaseSec: number): void {
     if (voice.disposed) return;
+    if (voice.startedAt > atTime) {
+      this.disposeVoiceImmediate(voice, atTime);
+      const idx = this.activeVoices.indexOf(voice);
+      if (idx >= 0) this.activeVoices.splice(idx, 1);
+      return;
+    }
     if (voice.releaseScheduledAt !== null && voice.releaseScheduledAt <= atTime) return;
     voice.releaseScheduledAt = atTime;
 
