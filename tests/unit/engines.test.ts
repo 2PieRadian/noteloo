@@ -898,6 +898,9 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(PIANO_KEY_FINISH_PRESETS.shiny.blackRoughness).toBeLessThan(
       PIANO_KEY_FINISH_PRESETS.matte.blackRoughness,
     );
+    expect(PIANO_KEY_FINISH_PRESETS.shiny.whiteEnvIntensity).toBeLessThanOrEqual(0.5);
+    expect(PIANO_KEY_FINISH_PRESETS.shiny.blackEnvIntensity).toBeLessThanOrEqual(0.5);
+    expect(PIANO_KEY_FINISH_PRESETS.shiny.reflectivity).toBeLessThanOrEqual(0.65);
 
     expect(
       PianoConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.piano, keyHeight2D: 2.2 }).keyHeight2D,

@@ -465,15 +465,15 @@ export const PIANO_KEY_FINISH_PRESETS: Record<PianoKeyFinish, KeyFinishPreset> =
     useEnvMap: false,
   },
   shiny: {
-    whiteRoughness: 0.04,
-    blackRoughness: 0.05,
-    metalness: 0.06,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.035,
-    reflectivity: 1.0,
-    ior: 1.55,
-    whiteEnvIntensity: 1.2,
-    blackEnvIntensity: 1.65,
+    whiteRoughness: 0.08,
+    blackRoughness: 0.1,
+    metalness: 0.02,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.11,
+    reflectivity: 0.5,
+    ior: 1.48,
+    whiteEnvIntensity: 0.25,
+    blackEnvIntensity: 0.32,
     useEnvMap: true,
   },
 };
@@ -1164,7 +1164,7 @@ export class NotelooSceneRenderer {
     const disposables: Array<{ dispose: () => void }> = [];
 
     const skyGeo = new THREE.SphereGeometry(30, 16, 12);
-    const skyMat = new THREE.MeshBasicMaterial({ color: '#06070C', side: THREE.BackSide });
+    const skyMat = new THREE.MeshBasicMaterial({ color: '#04050A', side: THREE.BackSide });
     disposables.push(skyGeo, skyMat);
     envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
@@ -1191,13 +1191,13 @@ export class NotelooSceneRenderer {
       envScene.add(mesh);
     };
 
-    // Overhead & stage studio light strips for glossy key reflections
-    addStrip(0, 10, -14, 44, 4.5, 3.2, 3.3, 3.7);
-    addStrip(0, 16, -1, 44, 3.0, 2.4, 2.5, 2.8);
-    addStrip(0, 4.2, -18, 46, 2.0, 1.5, 2.0, 2.5);
-    addStrip(-18, 7, -4, 10, 4.0, 1.6, 0.9, 2.6);
-    addStrip(18, 7, -4, 10, 4.0, 0.8, 2.1, 2.5);
-    addStrip(0, -6, 12, 36, 8.0, 0.35, 0.4, 0.55);
+    // Localized off-axis studio softboxes so glossy keys keep deep blacks & crisp highlights
+    addStrip(-13, 15, -10, 9, 1.8, 0.75, 0.78, 0.92);
+    addStrip(13, 15, -10, 9, 1.8, 0.7, 0.82, 0.95);
+    addStrip(0, 22, 2, 18, 1.4, 0.55, 0.58, 0.65);
+    addStrip(-20, 6, -5, 7, 3.0, 0.55, 0.35, 0.9);
+    addStrip(20, 6, -5, 7, 3.0, 0.28, 0.72, 0.9);
+    addStrip(0, -10, 8, 24, 6.0, 0.06, 0.07, 0.1);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
