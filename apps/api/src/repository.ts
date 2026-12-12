@@ -21,7 +21,7 @@ import {
   visualizerPresets,
   type DrizzleDb,
 } from '@noteloo/database';
-import { and, desc, eq, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, or } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -56,6 +56,8 @@ export interface DataRepository {
   ): Promise<ProjectDocument | null>;
   duplicateProject(userId: string, projectId: string): Promise<ProjectDocument | null>;
   deleteProject(userId: string, projectId: string): Promise<boolean>;
+  deleteProjects(userId: string, projectIds: string[]): Promise<number>;
+  deleteAllProjects(userId: string): Promise<number>;
   listVisualizerPresets(userId: string): Promise<VisualizerPreset[]>;
   createVisualizerPreset(
     userId: string,
@@ -294,6 +296,26 @@ class LocalFileRepository implements DataRepository {
     const deleted = this.snapshot.projects.length < before;
     if (deleted) this.persist();
     return deleted;
+  }
+
+  async deleteProjects(userId: string, projectIds: string[]): Promise<number> {
+    const idSet = new Set(projectIds);
+    if (idSet.size === 0) return 0;
+    const before = this.snapshot.projects.length;
+    this.snapshot.projects = this.snapshot.projects.filter(
+      (p) => !(p.userId === userId && idSet.has(p.id)),
+    );
+    const deletedCount = before - this.snapshot.projects.length;
+    if (deletedCount > 0) this.persist();
+    return deletedCount;
+  }
+
+  async deleteAllProjects(userId: string): Promise<number> {
+    const before = this.snapshot.projects.length;
+    this.snapshot.projects = this.snapshot.projects.filter((p) => p.userId !== userId);
+    const deletedCount = before - this.snapshot.projects.length;
+    if (deletedCount > 0) this.persist();
+    return deletedCount;
   }
 
   async listVisualizerPresets(userId: string): Promise<VisualizerPreset[]> {
@@ -596,6 +618,24 @@ class PostgresRepository implements DataRepository {
       .where(and(eq(projects.id, projectId), eq(projects.userId, userId)))
       .returning({ id: projects.id });
     return deleted.length > 0;
+  }
+
+  async deleteProjects(userId: string, projectIds: string[]): Promise<number> {
+    const uniqueIds = Array.from(new Set(projectIds));
+    if (uniqueIds.length === 0) return 0;
+    const deleted = await this.db
+      .delete(projects)
+      .where(and(eq(projects.userId, userId), inArray(projects.id, uniqueIds)))
+      .returning({ id: projects.id });
+    return deleted.length;
+  }
+
+  async deleteAllProjects(userId: string): Promise<number> {
+    const deleted = await this.db
+      .delete(projects)
+      .where(eq(projects.userId, userId))
+      .returning({ id: projects.id });
+    return deleted.length;
   }
 
   async listVisualizerPresets(userId: string): Promise<VisualizerPreset[]> {

@@ -13,6 +13,7 @@ import {
   Menu,
   X,
   Radio,
+  FileAudio,
 } from 'lucide-react';
 import {
   Button,
@@ -29,6 +30,7 @@ import { useNotelooAuth } from '../lib/authProvider.js';
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutGrid },
   { to: '/studio/new', label: 'MIDI Studio', icon: Piano },
+  { to: '/converter', label: 'MIDI to Audio', icon: FileAudio },
   { to: '/live', label: 'Live MIDI', icon: Radio },
   { to: '/effects', label: 'Effects', icon: Sparkles },
   { to: '/templates', label: 'Templates', icon: Layers },

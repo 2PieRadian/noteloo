@@ -16,6 +16,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@mediabunny/aac-encoder": "^1.66.7",
+    "@mediabunny/flac-encoder": "^1.66.7",
+    "@mediabunny/mp3-encoder": "^1.66.7",
     "@noteloo/audio-engine": "workspace:*",
     "@noteloo/editor-core": "workspace:*",
     "@noteloo/shared": "workspace:*",

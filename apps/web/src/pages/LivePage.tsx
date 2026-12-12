@@ -676,6 +676,7 @@ export function LivePage(): React.JSX.Element {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="reference-grand">Reference Grand Piano</SelectItem>
                 <SelectItem value="rich-grand">Rich Grand Piano</SelectItem>
                 <SelectItem value="concert-grand">Concert Grand Piano</SelectItem>
                 <SelectItem value="electric-rhodes">Electric Rhodes</SelectItem>

@@ -3,16 +3,20 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AudioEngineConfigSchema,
+  AudioExportSettingsSchema,
   DEFAULT_SCENE_CONFIG,
   DEMO_MIDI_CATALOG,
   EnvironmentConfigSchema,
   FallingNotesConfigSchema,
   PianoConfigSchema,
   buildDemoMidiBytes,
+  buildTrackGainAutomation,
+  computeMidiAcousticEndTime,
   repairMidiTextEncoding,
   resolveKeyBorderRadii,
   resolveSolidNoteColor,
   resolveSustainedAudioNotes,
+  summarizeMidiPerformance,
   type ParsedMidi,
 } from '@noteloo/shared';
 import {
@@ -70,7 +74,12 @@ import {
   resolveStudioFallingNoteTopY,
 } from '@noteloo/visual-engine';
 import { evaluateKeyframesAtTime, useStudioStore, createBlankLocalProject } from '@noteloo/editor-core';
-import { estimateExportSizeMb, resolveExportDimensions } from '@noteloo/render-engine';
+import {
+  AUDIO_EXPORT_FORMATS,
+  encodePcmChannelsToAudioArtifact,
+  estimateExportSizeMb,
+  resolveExportDimensions,
+} from '@noteloo/render-engine';
 import {
   CONCERT_GRAND_ANCHOR_MIDIS,
   SALAMANDER_SAMPLE_MAP,
@@ -1604,6 +1613,177 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(freeform.width).toBeCloseTo(shrunk.width + 100, 5);
     expect(freeform.height).toBeCloseTo(shrunk.height + 10, 5);
   });
+});
+
+describe('MIDI-to-Audio Faithful Expression & Multi-Format Encoding', () => {
+  function buildSmfWithExpression(): ArrayBuffer {
+    // 120 BPM, PPQ = 480 => 1 beat (480 ticks) = 0.5s
+    const trackEvents = [
+      // t=0: Tempo 120 BPM (500,000 us/beat = 0x07A120)
+      0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20,
+      // t=0: CC 7 (Volume = 100 -> ~0.7874)
+      0x00, 0xb0, 7, 100,
+      // t=0: CC 11 (Expression = 127 -> 1.0)
+      0x00, 0xb0, 11, 127,
+      // t=0: CC 67 (Soft pedal ON = 127 -> 1.0)
+      0x00, 0xb0, 67, 127,
+      // t=0: C4 (60) Note On vel=25 (delicate piano)
+      0x00, 0x90, 60, 25,
+      // delta 240 (t=0.25s): CC 66 (Sostenuto ON = 127) while C4 is still held
+      0x81, 0x70, 0xb0, 66, 127,
+      // delta 120 (t=0.375s): C4 Note Off (caught by Sostenuto!)
+      0x78, 0x80, 60, 0,
+      // delta 120 (t=0.5s): CC 67 Soft pedal OFF (0), E4 (64) Note On vel=110
+      0x78, 0xb0, 67, 0,
+      0x00, 0x90, 64, 110,
+      // delta 0: CC 64 Sustain half-pedal (48 / 127 ~= 0.378)
+      0x00, 0xb0, 64, 48,
+      // delta 240 (t=0.75s): E4 Note Off (in half-pedal zone)
+      0x81, 0x70, 0x80, 64, 0,
+      // delta 240 (t=1.0s): CC 11 Expression swell down (64), CC 64 off (0)
+      0x81, 0x70, 0xb0, 11, 64,
+      0x00, 0xb0, 64, 0,
+      // delta 480 (t=1.5s): CC 66 Sostenuto OFF (0)
+      0x83, 0x60, 0xb0, 66, 0,
+      // End of track
+      0x00, 0xff, 0x2f, 0x00,
+    ];
+    const header = [
+      0x4d, 0x54, 0x68, 0x64, // MThd
+      0x00, 0x00, 0x00, 0x06, // len 6
+      0x00, 0x00, // format 0
+      0x00, 0x01, // 1 track
+      0x01, 0xe0, // 480 ppq
+    ];
+    const len = trackEvents.length;
+    const trackHeader = [
+      0x4d, 0x54, 0x72, 0x6b, // MTrk
+      (len >>> 24) & 0xff,
+      (len >>> 16) & 0xff,
+      (len >>> 8) & 0xff,
+      len & 0xff,
+    ];
+    return new Uint8Array([...header, ...trackHeader, ...trackEvents]).buffer;
+  }
+
+  it('parses CC 64, CC 66 sostenuto, CC 67 soft pedal, CC 7 volume, CC 11 expression, and resolves performance audio', () => {
+    const parsed = parseMidiArrayBuffer(buildSmfWithExpression(), 'expressive.mid');
+    expect(parsed.tracks).toHaveLength(1);
+    const track = parsed.tracks[0]!;
+
+    expect(track.sustainEvents).toHaveLength(2);
+    expect(track.controlEvents?.map((e) => e.number)).toEqual([7, 11, 67, 66, 64, 67, 11, 64, 66]);
+
+    const summary = summarizeMidiPerformance(parsed);
+    expect(summary.totalNotes).toBe(2);
+    expect(summary.sustainEventsCount).toBe(2);
+    expect(summary.hasHalfPedal).toBe(true);
+    expect(summary.sostenutoEventsCount).toBe(2);
+    expect(summary.softPedalEventsCount).toBe(2);
+    expect(summary.volumeEventsCount).toBe(1);
+    expect(summary.expressionEventsCount).toBe(2);
+    expect(summary.minVelocity).toBeCloseTo(25 / 127, 2);
+    expect(summary.maxVelocity).toBeCloseTo(110 / 127, 2);
+
+    const audioNotes = resolveSustainedAudioNotes(parsed, {
+      sustainMode: 'midi',
+      sustainAmount: 0.65,
+    });
+    expect(audioNotes).toHaveLength(2);
+
+    // C4 (0..0.375) caught by Sostenuto [0.25..1.5] -> rings until 1.5s, with soft pedal active!
+    expect(audioNotes[0]!.midi).toBe(60);
+    expect(audioNotes[0]!.softPedal).toBe(1);
+    expect(audioNotes[0]!.audioDuration).toBeCloseTo(1.5, 2);
+
+    // E4 (0.5..0.75) released in half-pedal zone -> partial damper brush releaseScale > 1
+    expect(audioNotes[1]!.midi).toBe(64);
+    expect(audioNotes[1]!.softPedal).toBeUndefined();
+    expect(audioNotes[1]!.pedalReleaseScale).toBeGreaterThan(1.4);
+
+    // CC 7 * CC 11 gain automation curve reflects initial volume and t=1.0 expression drop
+    const gainCurve = buildTrackGainAutomation(track, parsed.tracks);
+    expect(gainCurve.length).toBeGreaterThanOrEqual(2);
+    expect(gainCurve[0]!.gain).toBeCloseTo(100 / 127, 2);
+    expect(gainCurve[gainCurve.length - 1]!.gain).toBeCloseTo((100 / 127) * (64 / 127), 2);
+
+    // Acoustic end time includes natural damper/reverb decay tail past final note
+    const acousticEnd = computeMidiAcousticEndTime(parsed, {
+      sustainMode: 'midi',
+      noteReleaseSec: 0.4,
+      reverbWet: 0.25,
+    });
+    expect(acousticEnd).toBeGreaterThan(parsed.duration);
+  });
+
+  it('validates AudioExportSettingsSchema and encodes Lossless FLAC, WAV, MP3, M4A, and AAC', async () => {
+    const parsedSettings = AudioExportSettingsSchema.parse({
+      formats: ['flac', 'wav', 'mp3', 'm4a', 'aac'],
+      sampleRate: 48000,
+      bitDepth: 24,
+      bitrateKbps: 320,
+    });
+    expect(parsedSettings.formats).toHaveLength(5);
+    expect(AUDIO_EXPORT_FORMATS.map((f) => f.format)).toEqual([
+      'flac',
+      'wav',
+      'mp3',
+      'm4a',
+      'aac',
+      'ogg',
+    ]);
+
+    const sampleRate = 48000;
+    const frames = 9600; // 0.2s stereo
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) {
+      const val = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.35;
+      left[i] = val;
+      right[i] = val * 0.9;
+    }
+
+    const flac = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'flac', {
+      title: 'Test Piano',
+      bitDepth: 24,
+    });
+    expect(flac.lossless).toBe(true);
+    expect(flac.fileName).toBe('test-piano.flac');
+    expect(String.fromCharCode(...flac.bytes.slice(0, 4))).toBe('fLaC');
+
+    const wav = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'wav', {
+      title: 'Test Piano',
+      bitDepth: 24,
+    });
+    expect(wav.lossless).toBe(true);
+    expect(wav.fileName).toBe('test-piano.wav');
+    expect(String.fromCharCode(...wav.bytes.slice(0, 4))).toBe('RIFF');
+    expect(String.fromCharCode(...wav.bytes.slice(8, 12))).toBe('WAVE');
+
+    const mp3 = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'mp3', {
+      title: 'Test Piano',
+      bitrateKbps: 320,
+    });
+    expect(mp3.lossless).toBe(false);
+    expect(mp3.fileName).toBe('test-piano.mp3');
+    expect(mp3.sizeBytes).toBeGreaterThan(2000);
+
+    const m4a = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'm4a', {
+      title: 'Test Piano',
+      bitrateKbps: 256,
+    });
+    expect(m4a.fileName).toBe('test-piano.m4a');
+    expect(String.fromCharCode(...m4a.bytes.slice(4, 8))).toBe('ftyp');
+
+    const aac = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'aac', {
+      title: 'Test Piano',
+      bitrateKbps: 256,
+    });
+    expect(aac.fileName).toBe('test-piano.aac');
+    // ADTS syncword 0xFFF
+    expect(aac.bytes[0]).toBe(0xff);
+    expect((aac.bytes[1]! & 0xf0)).toBe(0xf0);
+  }, 20000);
 });
 
 // Silence unused import lint if needed

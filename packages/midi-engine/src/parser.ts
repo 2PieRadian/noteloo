@@ -20,6 +20,15 @@ const TRACK_COLORS = [
   '#60A5FA', // Cobalt
 ];
 
+const PIANO_CC_DEFINITIONS: ReadonlyArray<{ number: number; name: string }> = [
+  { number: 7, name: 'volume' },
+  { number: 10, name: 'pan' },
+  { number: 11, name: 'expression' },
+  { number: 64, name: 'sustain' },
+  { number: 66, name: 'sostenuto' },
+  { number: 67, name: 'soft-pedal' },
+];
+
 export class MidiParseError extends Error {
   constructor(
     message: string,
@@ -31,6 +40,33 @@ export class MidiParseError extends Error {
 }
 
 export const MAX_MIDI_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function extractTrackControlEvents(
+  rawTrack: Midi['tracks'][number],
+): { sustainEvents: MidiControlEvent[]; controlEvents: MidiControlEvent[] } {
+  const controlEvents: MidiControlEvent[] = [];
+  const sustainEvents: MidiControlEvent[] = [];
+
+  for (const def of PIANO_CC_DEFINITIONS) {
+    const rawList = rawTrack.controlChanges?.[def.number] ?? [];
+    for (const cc of rawList) {
+      const ev: MidiControlEvent = {
+        time: Number(cc.time.toFixed(4)),
+        number: def.number,
+        value: Math.min(1, Math.max(0, Number(cc.value.toFixed(4)))),
+        name: def.name,
+      };
+      controlEvents.push(ev);
+      if (def.number === 64) {
+        sustainEvents.push(ev);
+      }
+    }
+  }
+
+  controlEvents.sort((a, b) => a.time - b.time);
+  sustainEvents.sort((a, b) => a.time - b.time);
+  return { sustainEvents, controlEvents };
+}
 
 export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.mid'): ParsedMidi {
   if (!buffer || buffer.byteLength === 0) {
@@ -63,28 +99,23 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
   }
 
   const tracks: MidiTrackConfig[] = [];
-  const orphanSustainByChannel = new Map<number, MidiControlEvent[]>();
-  const allOrphanSustain: MidiControlEvent[] = [];
+  const orphanControlsByChannel = new Map<number, MidiControlEvent[]>();
+  const allOrphanControls: MidiControlEvent[] = [];
   let totalNotes = 0;
   let minPitch = 108;
   let maxPitch = 21;
 
   rawMidi.tracks.forEach((track) => {
-    const trackSustainEvents: MidiControlEvent[] = (track.controlChanges?.[64] ?? []).map((cc) => ({
-      time: Number(cc.time.toFixed(4)),
-      number: 64,
-      value: Number(cc.value.toFixed(3)),
-      name: 'sustain',
-    }));
+    const { sustainEvents, controlEvents } = extractTrackControlEvents(track);
 
     const validNotes = track.notes.filter((n) => n.midi >= 21 && n.midi <= 108 && n.duration > 0);
     if (validNotes.length === 0) {
-      if (trackSustainEvents.length > 0) {
+      if (controlEvents.length > 0) {
         const ch = track.channel ?? 0;
-        const list = orphanSustainByChannel.get(ch) ?? [];
-        list.push(...trackSustainEvents);
-        orphanSustainByChannel.set(ch, list);
-        allOrphanSustain.push(...trackSustainEvents);
+        const list = orphanControlsByChannel.get(ch) ?? [];
+        list.push(...controlEvents);
+        orphanControlsByChannel.set(ch, list);
+        allOrphanControls.push(...controlEvents);
       }
       return;
     }
@@ -101,8 +132,8 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
           midi: n.midi,
           name: midiToNoteName(n.midi),
           time: Number(n.time.toFixed(4)),
-          duration: Math.max(0.03, Number(n.duration.toFixed(4))),
-          velocity: Math.min(1, Math.max(0.05, Number(n.velocity.toFixed(3)))),
+          duration: Math.max(0.02, Number(n.duration.toFixed(4))),
+          velocity: Math.min(1, Math.max(0.01, Number(n.velocity.toFixed(4)))),
           ticks: n.ticks,
           durationTicks: Math.max(1, n.durationTicks),
           trackIndex: tracks.length,
@@ -111,8 +142,6 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
         };
       })
       .sort((a, b) => a.time - b.time);
-
-    const sustainEvents = trackSustainEvents;
 
     totalNotes += mappedNotes.length;
 
@@ -129,6 +158,7 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
       hand: defaultHand,
       notes: mappedNotes,
       sustainEvents,
+      controlEvents,
     });
   });
 
@@ -139,18 +169,30 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
     );
   }
 
-  // Attach any CC 64 sustain events from note-less pedal/conductor tracks
-  if (allOrphanSustain.length > 0 && tracks.length > 0) {
+  // Attach any CC events (sustain, sostenuto, soft pedal, volume, expression, pan) from note-less conductor/pedal tracks
+  if (allOrphanControls.length > 0 && tracks.length > 0) {
     let attachedToMatch = false;
     for (const tr of tracks) {
-      const chEvents = orphanSustainByChannel.get(tr.channel);
-      if (chEvents && chEvents.length > 0 && tr.sustainEvents.length === 0) {
-        tr.sustainEvents = [...chEvents].sort((a, b) => a.time - b.time);
+      const chEvents = orphanControlsByChannel.get(tr.channel);
+      if (chEvents && chEvents.length > 0) {
+        const mergedControls = [...(tr.controlEvents ?? []), ...chEvents].sort(
+          (a, b) => a.time - b.time,
+        );
+        tr.controlEvents = mergedControls;
+        if (tr.sustainEvents.length === 0) {
+          tr.sustainEvents = mergedControls.filter((e) => e.number === 64);
+        }
         attachedToMatch = true;
       }
     }
-    if (!attachedToMatch && tracks[0]!.sustainEvents.length === 0) {
-      tracks[0]!.sustainEvents = [...allOrphanSustain].sort((a, b) => a.time - b.time);
+    if (!attachedToMatch) {
+      const mergedControls = [...(tracks[0]!.controlEvents ?? []), ...allOrphanControls].sort(
+        (a, b) => a.time - b.time,
+      );
+      tracks[0]!.controlEvents = mergedControls;
+      if (tracks[0]!.sustainEvents.length === 0) {
+        tracks[0]!.sustainEvents = mergedControls.filter((e) => e.number === 64);
+      }
     }
   }
 

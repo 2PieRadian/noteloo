@@ -1,4 +1,5 @@
 import type {
+  AudioExportSettings,
   EffectId,
   EffectInstance,
   EffectParams,
@@ -329,6 +330,19 @@ export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
   startTime: 0,
   endTime: 30,
   format: 'mp4',
+};
+
+export const DEFAULT_AUDIO_EXPORT_SETTINGS: AudioExportSettings = {
+  formats: ['flac'],
+  sampleRate: 48000,
+  bitDepth: 24,
+  bitrateKbps: 320,
+  faithfulMidiMode: true,
+  includeDecayTail: true,
+  normalizePeak: false,
+  preventClipping: true,
+  startTime: 0,
+  endTime: 0,
 };
 
 export const BUILTIN_PRESETS: VisualizerPreset[] = [

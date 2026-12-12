@@ -19,6 +19,7 @@ import {
 import {
   ArrowLeft,
   BookmarkPlus,
+  FileAudio,
   Film,
   Loader2,
   PanelLeft,
@@ -30,6 +31,7 @@ import {
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
 import { notifyToast } from '../lib/toast.js';
+import { ExportAudioModal } from '../components/studio/ExportAudioModal.js';
 import { ExportVideoModal } from '../components/studio/ExportVideoModal.js';
 import { StudioLeftPanel } from '../components/studio/StudioLeftPanel.js';
 import { StudioRightPanel } from '../components/studio/StudioRightPanel.js';
@@ -61,6 +63,7 @@ export function StudioPage(): React.JSX.Element {
   const [loading, setLoading] = useState(true);
   const [currentSecDisplay, setCurrentSecDisplay] = useState(0);
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportAudioOpen, setExportAudioOpen] = useState(false);
   const [savePresetOpen, setSavePresetOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
 
@@ -308,6 +311,17 @@ export function StudioPage(): React.JSX.Element {
             Save
           </Button>
 
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => setExportAudioOpen(true)}
+            className="gap-1.5 text-xs"
+            title="Convert MIDI to FLAC, WAV, MP3, or AAC"
+          >
+            <FileAudio className="h-3.5 w-3.5 text-[#22D3EE]" />
+            Export Audio
+          </Button>
+
           <Button size="sm" onClick={() => setExportOpen(true)} className="gap-1.5 text-xs">
             <Film className="h-3.5 w-3.5" />
             Export Video
@@ -339,6 +353,9 @@ export function StudioPage(): React.JSX.Element {
           setCurrentSecDisplay(sec);
         }}
       />
+
+      {/* Export Audio Dialog */}
+      <ExportAudioModal open={exportAudioOpen} onOpenChange={setExportAudioOpen} />
 
       {/* Export Video Dialog */}
       <ExportVideoModal open={exportOpen} onOpenChange={setExportOpen} />

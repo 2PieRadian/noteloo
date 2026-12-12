@@ -103,6 +103,92 @@ describe('Noteloo Fastify API & Persistence', () => {
     expect(delRes.statusCode).toBe(200);
   });
 
+  it('supports bulk deleting selected projects and deleting all projects for the authenticated user', async () => {
+    const { app } = await serverPromise;
+
+    const user1Login = await app.inject({
+      method: 'POST',
+      url: '/api/auth/dev-login',
+      payload: { email: 'bulk1@noteloo.com', displayName: 'Bulk One' },
+    });
+    const user2Login = await app.inject({
+      method: 'POST',
+      url: '/api/auth/dev-login',
+      payload: { email: 'bulk2@noteloo.com', displayName: 'Bulk Two' },
+    });
+    const user1Headers = { authorization: `Bearer ${(user1Login.json() as { token: string }).token}` };
+    const user2Headers = { authorization: `Bearer ${(user2Login.json() as { token: string }).token}` };
+
+    const createFor = async (headers: Record<string, string>, title: string) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/projects',
+        headers,
+        payload: { title, duration: 15 },
+      });
+      expect(res.statusCode).toBe(201);
+      return (res.json() as { project: { id: string } }).project.id;
+    };
+
+    const p1 = await createFor(user1Headers, 'Project 1');
+    const p2 = await createFor(user1Headers, 'Project 2');
+    const p3 = await createFor(user1Headers, 'Project 3');
+    const otherUserProject = await createFor(user2Headers, 'Other User Project');
+
+    // Invalid payload rejected
+    const badRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects/bulk-delete',
+      headers: user1Headers,
+      payload: { ids: [] },
+    });
+    expect(badRes.statusCode).toBe(400);
+
+    // Delete subset + ignore other user's ID
+    const bulkIdsRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects/bulk-delete',
+      headers: user1Headers,
+      payload: { ids: [p1, p2, otherUserProject] },
+    });
+    expect(bulkIdsRes.statusCode).toBe(200);
+    expect((bulkIdsRes.json() as { deletedCount: number }).deletedCount).toBe(2);
+
+    const user1Remaining = await app.inject({
+      method: 'GET',
+      url: '/api/projects',
+      headers: user1Headers,
+    });
+    expect((user1Remaining.json() as { projects: Array<{ id: string }> }).projects.map((p) => p.id)).toEqual([p3]);
+
+    // Delete all remaining projects for user1
+    const bulkAllRes = await app.inject({
+      method: 'POST',
+      url: '/api/projects/bulk-delete',
+      headers: user1Headers,
+      payload: { all: true },
+    });
+    expect(bulkAllRes.statusCode).toBe(200);
+    expect((bulkAllRes.json() as { deletedCount: number }).deletedCount).toBe(1);
+
+    const user1AfterAll = await app.inject({
+      method: 'GET',
+      url: '/api/projects',
+      headers: user1Headers,
+    });
+    expect((user1AfterAll.json() as { projects: unknown[] }).projects).toHaveLength(0);
+
+    // User2's project remains untouched
+    const user2List = await app.inject({
+      method: 'GET',
+      url: '/api/projects',
+      headers: user2Headers,
+    });
+    expect((user2List.json() as { projects: Array<{ id: string }> }).projects.map((p) => p.id)).toEqual([
+      otherUserProject,
+    ]);
+  });
+
   it('enforces Clerk mode via @clerk/fastify when clerkSecretKey and clerkPublishableKey are configured', async () => {
     const clerkDbPath = join(tmpdir(), `noteloo-clerk-test-${Date.now()}.json`);
     const { app: clerkApp } = await buildApiServer({

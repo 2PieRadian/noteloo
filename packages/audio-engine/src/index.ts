@@ -1,4 +1,6 @@
 import {
+  buildTrackGainAutomation,
+  computeMidiAcousticEndTime,
   resolveSustainedAudioNotes,
   type AudioEngineConfig,
   type AudioPlayableNote,
@@ -15,14 +17,29 @@ import {
   createSoftCeilingCurve,
   prepareRichGrandSamples,
 } from './richGrand.js';
+import {
+  ReferenceGrandInstrument,
+  getReferenceGrandSampleStatus,
+  prepareReferenceGrandSamples,
+  preloadReferenceGrandSamples,
+  type ReferenceGrandDiagnostics,
+  type ReferenceGrandSampleStatus,
+} from './referenceGrand.js';
+import {
+  DEFAULT_REFERENCE_GRAND_CONFIG,
+  type ReferenceGrandConfig,
+} from './referenceGrandConfig.js';
+import { createTransparentPeakGuardCurve } from './referenceGrandDsp.js';
 
 export {
   CONCERT_GRAND_ANCHOR_MIDIS,
   ConcertGrandInstrument,
+  SALAMANDER_ANCHOR_MIDIS,
   SALAMANDER_SAMPLE_MAP,
   getConcertGrandPcmBank,
   prepareConcertGrandSamples,
   preloadConcertGrandSamples,
+  type VoiceExpressionOptions,
 } from './concertGrand.js';
 export {
   RichGrandInstrument,
@@ -31,31 +48,67 @@ export {
   prepareRichGrandSamples,
   softLimitSample,
 } from './richGrand.js';
+export {
+  DEFAULT_REFERENCE_GRAND_CONFIG,
+  resolveReferenceGrandConfig,
+  type ReferenceGrandConfig,
+} from './referenceGrandConfig.js';
+export {
+  clamp as clampReferenceAudio,
+  computeReferenceDamperReleaseSec,
+  computeReferenceVoiceParams,
+  createTransparentPeakGuardCurve,
+  synthesizeSympatheticResonanceIr,
+  transparentPeakGuard,
+  trimMp3LeadingPadding,
+  type VoiceSynthesisParams,
+} from './referenceGrandDsp.js';
+export {
+  ReferenceGrandInstrument,
+  getReferenceGrandFallbackBank,
+  getReferenceGrandSampleStatus,
+  prepareReferenceGrandSamples,
+  preloadReferenceGrandSamples,
+  type ReferenceGrandDiagnostics,
+  type ReferenceGrandSampleStatus,
+} from './referenceGrand.js';
 
 export function midiNumberToFrequency(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-function isGrandPreset(
-  preset: AudioEngineConfig['preset'],
-): preset is 'concert-grand' | 'rich-grand' {
-  return preset === 'concert-grand' || preset === 'rich-grand';
+type GrandPreset = 'concert-grand' | 'rich-grand' | 'reference-grand';
+
+function isGrandPreset(preset: AudioEngineConfig['preset']): preset is GrandPreset {
+  return (
+    preset === 'concert-grand' || preset === 'rich-grand' || preset === 'reference-grand'
+  );
 }
 
-function prepareSamplesForPreset(preset: AudioEngineConfig['preset']): Promise<boolean> {
-  if (preset === 'rich-grand') return prepareRichGrandSamples();
-  if (preset === 'concert-grand') return prepareConcertGrandSamples();
+function prepareSamplesForPreset(
+  preset: AudioEngineConfig['preset'],
+  basePath?: string,
+): Promise<boolean> {
+  if (preset === 'reference-grand') return prepareReferenceGrandSamples(basePath);
+  if (preset === 'rich-grand') return prepareRichGrandSamples(basePath);
+  if (preset === 'concert-grand') return prepareConcertGrandSamples(basePath);
   return Promise.resolve(false);
 }
 
 function resolveReverbWet(preset: AudioEngineConfig['preset'], reverbWet: number): number {
+  if (preset === 'reference-grand') {
+    return Math.min(
+      DEFAULT_REFERENCE_GRAND_CONFIG.roomAmbienceMaxWet,
+      reverbWet * DEFAULT_REFERENCE_GRAND_CONFIG.roomAmbienceScale,
+    );
+  }
   if (preset === 'concert-grand') return Math.min(0.42, reverbWet * 0.42);
   if (preset === 'rich-grand') return Math.min(0.45, reverbWet * 0.44);
   return reverbWet;
 }
 
 function createSynthForPreset(
-  preset: Exclude<AudioEngineConfig['preset'], 'concert-grand' | 'rich-grand'>,
+  preset: Exclude<AudioEngineConfig['preset'], GrandPreset>,
 ): Tone.PolySynth {
   switch (preset) {
     case 'electric-rhodes':
@@ -85,15 +138,21 @@ function createSynthForPreset(
  * Audio-clock-synchronized Tone.js engine for real-time MIDI playback & live keyboard input.
  */
 export class PianoAudioEngine {
-  private grandPiano: ConcertGrandInstrument | RichGrandInstrument | null = null;
+  private grandPiano:
+    | ConcertGrandInstrument
+    | RichGrandInstrument
+    | ReferenceGrandInstrument
+    | null = null;
   private synth: Tone.PolySynth | null = null;
   private eq: Tone.EQ3 | null = null;
   private reverb: Tone.Reverb | null = null;
   private gain: Tone.Gain | null = null;
   private masterSafeComp: Tone.Compressor | null = null;
   private masterSoftCeiling: Tone.WaveShaper | null = null;
-  private masterProtectionActive = false;
+  private referencePeakGuard: Tone.WaveShaper | null = null;
+  private masterRoutingMode: 'direct' | 'rich-protected' | 'reference-guard' = 'direct';
   private currentPreset: AudioEngineConfig['preset'] = 'rich-grand';
+  private referenceOverrides: Partial<ReferenceGrandConfig> | undefined = undefined;
   private initialized = false;
   private startPromise: Promise<void> | null = null;
 
@@ -156,11 +215,23 @@ export class PianoAudioEngine {
       }).connect(this.masterSoftCeiling);
       this.masterSoftCeiling.toDestination();
 
+      this.referencePeakGuard = new Tone.WaveShaper(
+        createTransparentPeakGuardCurve(0.88, 0.975, 4097),
+      );
+      this.referencePeakGuard.oversample = '2x';
+      this.referencePeakGuard.toDestination();
+
       this.syncMasterOutputRouting(config.preset);
 
       this.reverb = new Tone.Reverb({
-        decay: 1.15,
-        preDelay: 0.012,
+        decay:
+          config.preset === 'reference-grand'
+            ? DEFAULT_REFERENCE_GRAND_CONFIG.roomDecaySec
+            : 1.15,
+        preDelay:
+          config.preset === 'reference-grand'
+            ? DEFAULT_REFERENCE_GRAND_CONFIG.roomPreDelaySec
+            : 0.012,
         wet: resolveReverbWet(config.preset, config.reverbWet),
       }).connect(this.gain);
       await this.reverb.ready;
@@ -187,16 +258,46 @@ export class PianoAudioEngine {
 
   private syncMasterOutputRouting(preset: AudioEngineConfig['preset']): void {
     if (!this.gain) return;
-    const shouldProtect = preset === 'rich-grand';
-    if (this.masterProtectionActive === shouldProtect && this.initialized) return;
+    const nextMode: 'direct' | 'rich-protected' | 'reference-guard' =
+      preset === 'rich-grand'
+        ? 'rich-protected'
+        : preset === 'reference-grand'
+          ? 'reference-guard'
+          : 'direct';
+    if (this.masterRoutingMode === nextMode && this.initialized) return;
 
     this.gain.disconnect();
-    if (shouldProtect && this.masterSafeComp) {
+    if (nextMode === 'rich-protected' && this.masterSafeComp) {
       this.gain.connect(this.masterSafeComp);
-      this.masterProtectionActive = true;
+    } else if (nextMode === 'reference-guard' && this.referencePeakGuard) {
+      this.gain.connect(this.referencePeakGuard);
     } else {
       this.gain.toDestination();
-      this.masterProtectionActive = false;
+    }
+    this.masterRoutingMode = nextMode;
+  }
+
+  getSampleBankStatus(): { status: ReferenceGrandSampleStatus; reason: string | null } {
+    if (this.grandPiano instanceof ReferenceGrandInstrument) {
+      return {
+        status: this.grandPiano.sampleBankStatus,
+        reason: this.grandPiano.sampleFallbackReason,
+      };
+    }
+    return getReferenceGrandSampleStatus();
+  }
+
+  getReferenceGrandDiagnostics(): ReferenceGrandDiagnostics | null {
+    if (this.grandPiano instanceof ReferenceGrandInstrument) {
+      return this.grandPiano.getDiagnostics();
+    }
+    return null;
+  }
+
+  setReferenceGrandOverrides(overrides: Partial<ReferenceGrandConfig> | undefined): void {
+    this.referenceOverrides = overrides;
+    if (this.grandPiano instanceof ReferenceGrandInstrument && overrides) {
+      this.grandPiano.updateConfig(overrides);
     }
   }
 
@@ -231,7 +332,14 @@ export class PianoAudioEngine {
     if (!this.eq) return;
     this.currentPreset = preset;
     this.syncMasterOutputRouting(preset);
-    if (preset === 'rich-grand') {
+    if (preset === 'reference-grand') {
+      this.grandPiano = new ReferenceGrandInstrument(this.eq, {
+        configOverrides: this.referenceOverrides,
+      });
+      this.grandPiano.setNoteRelease(this.noteReleaseSec);
+      this.grandPiano.setSustain(this.sustainDown);
+      this.synth = null;
+    } else if (preset === 'rich-grand') {
       this.grandPiano = new RichGrandInstrument(this.eq);
       this.grandPiano.setNoteRelease(this.noteReleaseSec);
       this.grandPiano.setSustain(this.sustainDown);
@@ -268,7 +376,9 @@ export class PianoAudioEngine {
     this.noteReleaseSec = config.noteRelease ?? 0.38;
     this.configSustainLatch = config.sustainMode === 'always' && (config.sustainAmount ?? 0.65) > 0;
     if (!this.initialized) {
-      if (isGrandPreset(config.preset)) {
+      if (config.preset === 'reference-grand') {
+        preloadReferenceGrandSamples();
+      } else if (isGrandPreset(config.preset)) {
         preloadConcertGrandSamples();
       }
       return;
@@ -531,10 +641,23 @@ export class PianoAudioEngine {
       const effectiveDuration = note.audioDuration ?? note.duration;
       const durAudio = Math.max(0.04, effectiveDuration / this.playbackRate);
       if (this.grandPiano) {
-        this.grandPiano.triggerAttackRelease(note.midi, durAudio, triggerAudioTime, note.velocity);
+        const vel =
+          note.expressionGain !== undefined
+            ? Math.min(1, Math.max(0.015, note.velocity * note.expressionGain))
+            : note.velocity;
+        this.grandPiano.triggerAttackRelease(note.midi, durAudio, triggerAudioTime, vel, {
+          softPedal: note.softPedal,
+          releaseScale: note.pedalReleaseScale,
+          panOffset: note.panOffset,
+        });
       } else if (this.synth) {
         const freq = midiNumberToFrequency(note.midi);
-        this.synth.triggerAttackRelease(freq, durAudio, triggerAudioTime, note.velocity);
+        const vel =
+          note.expressionGain !== undefined
+            ? Math.min(1, Math.max(0.015, note.velocity * note.expressionGain))
+            : note.velocity;
+        const softScale = note.softPedal ? 1 - 0.25 * note.softPedal : 1;
+        this.synth.triggerAttackRelease(freq, durAudio, triggerAudioTime, vel * softScale);
       }
       this.lastScheduledSongTime = note.time;
       this.scheduledNextIndex += 1;
@@ -617,12 +740,14 @@ export class PianoAudioEngine {
     this.gain?.dispose();
     this.masterSafeComp?.dispose();
     this.masterSoftCeiling?.dispose();
+    this.referencePeakGuard?.dispose();
     this.eq = null;
     this.reverb = null;
     this.gain = null;
     this.masterSafeComp = null;
     this.masterSoftCeiling = null;
-    this.masterProtectionActive = false;
+    this.referencePeakGuard = null;
+    this.masterRoutingMode = 'direct';
     this.initialized = false;
     this.startPromise = null;
   }
@@ -643,28 +768,127 @@ export class PianoAudioEngine {
   }
 }
 
+export interface RenderMidiAudioOptions {
+  includeDecayTail?: boolean;
+  maxPolyphony?: number;
+  normalizePeak?: boolean;
+  preventClipping?: boolean;
+  sampleBasePath?: string;
+}
+
+export interface RenderedMasterAudio {
+  audioBuffer: AudioBuffer;
+  durationSec: number;
+  sampleRate: number;
+  peakLinear: number;
+  peakDb: number;
+  rmsDb: number;
+  usedStudioSamples: boolean;
+}
+
+function postProcessAudioBuffer(
+  buffer: AudioBuffer,
+  options: { normalizePeak: boolean; preventClipping: boolean; applyTailFade: boolean },
+): { peakLinear: number; peakDb: number; rmsDb: number } {
+  const numChannels = buffer.numberOfChannels;
+  const len = buffer.length;
+
+  // Apply gentle 25ms end-of-tail fade so decay trails never end with a discontinuity
+  if (options.applyTailFade && len > 0) {
+    const fadeSamples = Math.min(len, Math.round(buffer.sampleRate * 0.025));
+    for (let c = 0; c < numChannels; c++) {
+      const data = buffer.getChannelData(c);
+      for (let i = 0; i < fadeSamples; i++) {
+        const idx = len - fadeSamples + i;
+        const gain = 0.5 * (1 + Math.cos((Math.PI * (i + 1)) / fadeSamples));
+        data[idx]! *= gain;
+      }
+    }
+  }
+
+  let peak = 0;
+  let sumSq = 0;
+  for (let c = 0; c < numChannels; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < len; i++) {
+      const v = data[i]!;
+      const av = Math.abs(v);
+      if (av > peak) peak = av;
+      sumSq += v * v;
+    }
+  }
+
+  let scale = 1;
+  if (options.normalizePeak && peak > 1e-4) {
+    // Normalize to -1.0 dBFS (0.89125)
+    scale = 0.89125 / peak;
+  } else if (options.preventClipping && peak > 0.975) {
+    // Transparent anti-clipping headroom guard for lossless WAV / FLAC
+    scale = 0.975 / peak;
+  }
+
+  if (Math.abs(scale - 1) > 1e-5) {
+    for (let c = 0; c < numChannels; c++) {
+      const data = buffer.getChannelData(c);
+      for (let i = 0; i < len; i++) {
+        data[i]! *= scale;
+      }
+    }
+    peak *= scale;
+    sumSq *= scale * scale;
+  }
+
+  const rms = Math.sqrt(sumSq / Math.max(1, len * numChannels));
+  const peakDb = peak > 1e-6 ? Number((20 * Math.log10(peak)).toFixed(2)) : -120;
+  const rmsDb = rms > 1e-6 ? Number((20 * Math.log10(rms)).toFixed(2)) : -120;
+
+  return { peakLinear: peak, peakDb, rmsDb };
+}
+
 /**
- * Deterministic offline audio rendering for video export using Tone.Offline.
+ * High-precision deterministic MIDI-to-AudioBuffer renderer supporting full CC 64/66/67
+ * pedal dynamics, CC 7/11 volume & expression automation, velocity voicing, and acoustic tail.
  */
-export async function renderMidiToAudioBuffer(
+export async function renderMidiMasterAudio(
   midi: ParsedMidi,
   config: AudioEngineConfig,
   startTime: number,
   endTime: number,
   sampleRate = 48000,
-): Promise<AudioBuffer> {
-  const duration = Math.max(0.5, endTime - startTime);
-  const audibleNotes = resolveSustainedAudioNotes(midi, {
+  options?: RenderMidiAudioOptions,
+): Promise<RenderedMasterAudio> {
+  const rate = Math.min(2, Math.max(0.25, config.playbackRate || 1));
+  const sustainOpts = {
     sustainMode: config.sustainMode ?? 'auto',
     sustainAmount: config.sustainAmount ?? 0.65,
-  }).filter((n) => {
+  };
+
+  const effectiveEnd = options?.includeDecayTail
+    ? Math.max(
+        endTime > startTime ? endTime : midi.duration,
+        computeMidiAcousticEndTime(midi, {
+          ...sustainOpts,
+          noteReleaseSec: config.noteRelease,
+          reverbWet: config.reverbWet,
+        }),
+      )
+    : Math.max(startTime + 0.5, endTime);
+
+  const songSpan = Math.max(0.5, effectiveEnd - startTime);
+  const renderDuration = Math.max(0.5, songSpan / rate);
+
+  const audibleNotes = resolveSustainedAudioNotes(midi, sustainOpts).filter((n) => {
     const effectiveDur = n.audioDuration ?? n.duration;
-    return n.time + effectiveDur >= startTime && n.time <= endTime;
+    return n.time + effectiveDur >= startTime && n.time <= effectiveEnd;
   });
+
+  let usedStudioSamples = false;
 
   const toneBuf = await Tone.Offline(
     async () => {
-      await prepareSamplesForPreset(config.preset);
+      const samplesLoaded = await prepareSamplesForPreset(config.preset, options?.sampleBasePath);
+      usedStudioSamples = samplesLoaded && isGrandPreset(config.preset);
+
       const gain = new Tone.Gain(config.masterVolume);
       if (config.preset === 'rich-grand') {
         const ceiling = new Tone.WaveShaper(createSoftCeilingCurve(0.64, 0.94, 4097));
@@ -678,58 +902,130 @@ export async function renderMidiToAudioBuffer(
         }).connect(ceiling);
         ceiling.toDestination();
         gain.connect(comp);
+      } else if (config.preset === 'reference-grand') {
+        const guard = new Tone.WaveShaper(createTransparentPeakGuardCurve(0.88, 0.975, 4097));
+        guard.oversample = '2x';
+        guard.toDestination();
+        gain.connect(guard);
       } else {
         gain.toDestination();
       }
+
       const reverb = new Tone.Reverb({
-        decay: 1.15,
-        preDelay: 0.012,
+        decay:
+          config.preset === 'reference-grand'
+            ? DEFAULT_REFERENCE_GRAND_CONFIG.roomDecaySec
+            : 1.25,
+        preDelay:
+          config.preset === 'reference-grand'
+            ? DEFAULT_REFERENCE_GRAND_CONFIG.roomPreDelaySec
+            : 0.012,
         wet: resolveReverbWet(config.preset, config.reverbWet),
       }).connect(gain);
       await reverb.generate();
       const eq = new Tone.EQ3({ low: config.eqLow, mid: 0, high: config.eqHigh }).connect(reverb);
 
       if (isGrandPreset(config.preset)) {
+        const maxPoly =
+          options?.maxPolyphony ??
+          (config.preset === 'reference-grand'
+            ? DEFAULT_REFERENCE_GRAND_CONFIG.offlineMaxPolyphony
+            : 192);
         const grand =
-          config.preset === 'rich-grand'
-            ? new RichGrandInstrument(eq)
-            : new ConcertGrandInstrument(eq);
+          config.preset === 'reference-grand'
+            ? new ReferenceGrandInstrument(eq, { maxPolyphony: maxPoly })
+            : config.preset === 'rich-grand'
+              ? new RichGrandInstrument(eq, { maxPolyphony: maxPoly })
+              : new ConcertGrandInstrument(eq, { maxPolyphony: maxPoly });
         grand.setNoteRelease(config.noteRelease ?? 0.38);
-        for (const note of audibleNotes) {
-          const effectiveDur = note.audioDuration ?? note.duration;
-          const noteEnd = note.time + effectiveDur;
-          const relTime = Math.max(0, note.time - startTime);
-          if (relTime >= duration) continue;
-          const remainingDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
-          const dur = Math.max(0.05, Math.min(remainingDur, duration - relTime));
-          grand.triggerAttackRelease(note.midi, dur, relTime, note.velocity);
+
+        for (const tr of midi.tracks) {
+          const curve = buildTrackGainAutomation(tr, midi.tracks);
+          if (curve.length > 1 || (curve[0] && Math.abs(curve[0].gain - 1) > 1e-4)) {
+            grand.setTrackGainSchedule(tr.index, curve, startTime, rate);
+          }
         }
-      } else {
-        const synth = createSynthForPreset(config.preset).connect(eq);
-        synth.maxPolyphony = 48;
 
         for (const note of audibleNotes) {
           const effectiveDur = note.audioDuration ?? note.duration;
           const noteEnd = note.time + effectiveDur;
-          const relTime = Math.max(0, note.time - startTime);
-          if (relTime >= duration) continue;
-          const remainingDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
-          const dur = Math.max(0.05, Math.min(remainingDur, duration - relTime));
+          const relSongTime = Math.max(0, note.time - startTime);
+          const relAudioTime = relSongTime / rate;
+          if (relAudioTime >= renderDuration) continue;
+          const remainingSongDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
+          const durAudio = Math.max(
+            0.04,
+            Math.min(remainingSongDur / rate, renderDuration - relAudioTime),
+          );
+          grand.triggerAttackRelease(note.midi, durAudio, relAudioTime, note.velocity, {
+            softPedal: note.softPedal,
+            releaseScale: note.pedalReleaseScale,
+            panOffset: note.panOffset,
+            trackIndex: note.trackIndex,
+          });
+        }
+      } else {
+        const synth = createSynthForPreset(config.preset).connect(eq);
+        synth.maxPolyphony = Math.min(128, options?.maxPolyphony ?? 96);
+
+        for (const note of audibleNotes) {
+          const effectiveDur = note.audioDuration ?? note.duration;
+          const noteEnd = note.time + effectiveDur;
+          const relSongTime = Math.max(0, note.time - startTime);
+          const relAudioTime = relSongTime / rate;
+          if (relAudioTime >= renderDuration) continue;
+          const remainingSongDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
+          const durAudio = Math.max(
+            0.04,
+            Math.min(remainingSongDur / rate, renderDuration - relAudioTime),
+          );
+          const exprMult = note.expressionGain ?? 1;
+          const softMult = note.softPedal ? 1 - 0.25 * note.softPedal : 1;
           synth.triggerAttackRelease(
             midiNumberToFrequency(note.midi),
-            dur,
-            relTime,
-            note.velocity,
+            durAudio,
+            relAudioTime,
+            Math.min(1, Math.max(0.015, note.velocity * exprMult * softMult)),
           );
         }
       }
     },
-    duration,
+    renderDuration,
     2,
     sampleRate,
   );
 
-  return toneBuf.get()!;
+  const audioBuffer = toneBuf.get()!;
+  const stats = postProcessAudioBuffer(audioBuffer, {
+    normalizePeak: options?.normalizePeak ?? false,
+    preventClipping: options?.preventClipping ?? true,
+    applyTailFade: Boolean(options?.includeDecayTail),
+  });
+
+  return {
+    audioBuffer,
+    durationSec: audioBuffer.duration,
+    sampleRate: audioBuffer.sampleRate,
+    peakLinear: stats.peakLinear,
+    peakDb: stats.peakDb,
+    rmsDb: stats.rmsDb,
+    usedStudioSamples,
+  };
+}
+
+/**
+ * Deterministic offline audio rendering for video export using Tone.Offline.
+ */
+export async function renderMidiToAudioBuffer(
+  midi: ParsedMidi,
+  config: AudioEngineConfig,
+  startTime: number,
+  endTime: number,
+  sampleRate = 48000,
+  options?: RenderMidiAudioOptions,
+): Promise<AudioBuffer> {
+  const res = await renderMidiMasterAudio(midi, config, startTime, endTime, sampleRate, options);
+  return res.audioBuffer;
 }
 
 /**

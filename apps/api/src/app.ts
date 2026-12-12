@@ -41,6 +41,11 @@ const CreateProjectBodySchema = z.object({
   exportSettings: ExportSettingsSchema.optional(),
 });
 
+const BulkDeleteProjectsSchema = z.union([
+  z.object({ all: z.literal(true) }),
+  z.object({ ids: z.array(z.string().min(1)).min(1).max(500) }),
+]);
+
 const DevAuthSchema = z.object({
   email: z.string().email(),
   displayName: z.string().min(1).max(80).optional(),
@@ -195,6 +200,20 @@ export async function buildApiServer(opts: AppServerOptions = {}): Promise<{
     const ok = await repo.deleteProject(user.id, id);
     if (!ok) return reply.code(404).send({ error: 'Project not found' });
     return { deleted: true };
+  });
+
+  app.post('/api/projects/bulk-delete', async (request, reply) => {
+    const user = await requireUser(request);
+    if (!user) return reply.code(401).send({ error: 'Authentication required' });
+    const parsed = BulkDeleteProjectsSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Invalid bulk delete payload', details: parsed.error.flatten() });
+    }
+    const deletedCount =
+      'all' in parsed.data
+        ? await repo.deleteAllProjects(user.id)
+        : await repo.deleteProjects(user.id, parsed.data.ids);
+    return { deletedCount };
   });
 
   // Visualizer presets & Marketplace

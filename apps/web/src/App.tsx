@@ -7,6 +7,7 @@ import { AppShell } from './components/AppShell.js';
 import { useNotelooAuth } from './lib/authProvider.js';
 import { ToastViewport } from './lib/toast.js';
 import { DashboardPage } from './pages/DashboardPage.js';
+import { ConverterPage } from './pages/ConverterPage.js';
 import { EffectsLibraryPage } from './pages/EffectsLibraryPage.js';
 import { LivePage } from './pages/LivePage.js';
 import { LoginPage } from './pages/LoginPage.js';
@@ -90,6 +91,16 @@ export function App(): React.JSX.Element {
                   <RequireAuth>
                     <AppShell>
                       <LivePage />
+                    </AppShell>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/converter"
+                element={
+                  <RequireAuth>
+                    <AppShell>
+                      <ConverterPage />
                     </AppShell>
                   </RequireAuth>
                 }

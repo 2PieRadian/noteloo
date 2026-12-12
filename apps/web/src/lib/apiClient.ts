@@ -94,6 +94,12 @@ export function createApiClient(getToken: () => Promise<string | null>) {
         method: 'DELETE',
       }),
 
+    deleteProjects: async (payload: { ids: string[] } | { all: true }) =>
+      apiRequest<{ deletedCount: number }>('/api/projects/bulk-delete', getToken, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+
     listVisualizerPresets: async () =>
       (await apiRequest<{ presets: VisualizerPreset[] }>('/api/presets/visualizer', getToken))
         .presets,

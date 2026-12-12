@@ -1,0 +1,15 @@
+### Audio Sample Attribution
+
+**Salamander Grand Piano V3**
+
+Piano recordings by Alexander Holm.
+
+Original instrument: Yamaha C5 Grand Piano.
+
+Licensed under [Creative Commons Attribution 3.0 Unported (CC BY 3.0)](https://creativecommons.org/licenses/by/3.0/).
+
+Original source: https://github.com/sfzinstruments/SalamanderGrandPiano
+
+The samples have been converted and integrated into our audio engine. Additional audio processing and modifications have been applied.
+
+Salamander Grand Piano V3 is a third-party sample library. Its creator does not endorse or sponsor this platform.

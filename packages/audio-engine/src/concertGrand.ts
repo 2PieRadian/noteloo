@@ -1,4 +1,12 @@
 import * as Tone from 'tone';
+import type { TrackGainPoint } from '@noteloo/shared';
+
+export interface VoiceExpressionOptions {
+  softPedal?: number;
+  releaseScale?: number;
+  panOffset?: number;
+  trackIndex?: number;
+}
 
 export const CONCERT_GRAND_ANCHOR_MIDIS = [
   21, 26, 31, 36, 41, 46, 51, 56, 61, 66, 71, 76, 81, 86, 91, 96, 101, 106,
@@ -479,9 +487,10 @@ export const SALAMANDER_ANCHOR_MIDIS = SALAMANDER_SAMPLE_MAP.map((s) => s.midi);
  * samples when available in the browser, with an automatic physical-model synthesis fallback.
  */
 export class ConcertGrandInstrument {
-  private readonly maxPolyphony = 64;
+  private readonly maxPolyphony: number;
   private readonly outputGain: Tone.Gain;
   private readonly inputBus: GainNode;
+  private readonly trackBuses = new Map<number, GainNode>();
   private readonly dryGain: GainNode;
   private readonly bodyWetGain: GainNode | null = null;
   private readonly bodyConvolver: ConvolverNode | null = null;
@@ -503,7 +512,8 @@ export class ConcertGrandInstrument {
   private noteReleaseSec = 0.38;
   private disposed = false;
 
-  constructor(destination: Tone.ToneAudioNode) {
+  constructor(destination: Tone.ToneAudioNode, options?: { maxPolyphony?: number }) {
+    this.maxPolyphony = Math.max(32, Math.min(256, options?.maxPolyphony ?? 64));
     const ctx = Tone.getContext();
     const sr = ctx.sampleRate || 48000;
     const decodedSamples = decodedSampleCacheBySr.get(sr);
@@ -609,9 +619,53 @@ export class ConcertGrandInstrument {
     durationSec: number,
     startTime: number,
     velocity: number,
+    expr?: VoiceExpressionOptions,
   ): void {
     if (this.disposed) return;
-    this.spawnVoice(midi, velocity, startTime, durationSec);
+    this.spawnVoice(midi, velocity, startTime, durationSec, expr);
+  }
+
+  /**
+   * Configures a per-track GainNode bus driven by MIDI CC 7 (Volume) and CC 11 (Expression).
+   */
+  setTrackGainSchedule(
+    trackIndex: number,
+    points: ReadonlyArray<TrackGainPoint>,
+    startTimeOffset = 0,
+    playbackRate = 1,
+  ): void {
+    if (this.disposed || points.length === 0) return;
+    const ctx = Tone.getContext();
+    let bus = this.trackBuses.get(trackIndex);
+    if (!bus) {
+      bus = ctx.createGain();
+      bus.connect(this.inputBus);
+      this.trackBuses.set(trackIndex, bus);
+    }
+
+    const initial = points[0]?.gain ?? 1;
+    let activeGain = initial;
+    for (const pt of points) {
+      const rel = (pt.time - startTimeOffset) / playbackRate;
+      if (rel <= 0) {
+        activeGain = pt.gain;
+      } else {
+        break;
+      }
+    }
+
+    bus.gain.setValueAtTime(activeGain, 0);
+    let prevTime = 0;
+    for (const pt of points) {
+      const rel = (pt.time - startTimeOffset) / playbackRate;
+      if (rel <= 0) continue;
+      if (rel - prevTime > 0.25) {
+        bus.gain.setValueAtTime(activeGain, Math.max(0, rel - 0.015));
+      }
+      bus.gain.linearRampToValueAtTime(pt.gain, rel);
+      activeGain = pt.gain;
+      prevTime = rel;
+    }
   }
 
   noteOn(midi: number, velocity: number, time = Tone.now()): void {
@@ -679,6 +733,10 @@ export class ConcertGrandInstrument {
     }
     this.activeVoices.length = 0;
     try {
+      for (const bus of this.trackBuses.values()) {
+        bus.disconnect();
+      }
+      this.trackBuses.clear();
       this.inputBus.disconnect();
       this.dryGain.disconnect();
       this.bodyConvolver?.disconnect();
@@ -732,9 +790,12 @@ export class ConcertGrandInstrument {
     velocity: number,
     startTime: number,
     durationSec: number | null,
+    expr?: VoiceExpressionOptions,
   ): ActiveVoice | null {
     const ctx = Tone.getContext();
-    const safeVel = clamp(velocity, 0.04, 1);
+    const safeVel = clamp(velocity, 0.015, 1);
+    const softPedal = clamp(expr?.softPedal ?? 0, 0, 1);
+    const releaseScale = clamp(expr?.releaseScale ?? 1, 0.5, 4.5);
     const clampedMidi = clamp(midi, 12, 116);
     const normPitch = clamp((clampedMidi - 21) / 87, 0, 1);
 
@@ -749,15 +810,15 @@ export class ConcertGrandInstrument {
       buffer = this.sampleBuffers.get(anchorMidi);
       // Taper upper-octave gain gently so treble notes sing smoothly without ear fatigue
       const registerBalance = 1.0 - 0.22 * Math.pow(normPitch, 1.8);
-      gainLevel = 0.90 * Math.pow(safeVel, 1.18) * registerBalance;
+      gainLevel = 0.90 * Math.pow(safeVel, 1.2) * registerBalance;
       // Pitch-aware top cutoff tames extreme 8-14 kHz shrillness on top octave keys
       const maxCutoff = 16500 - 7500 * Math.pow(normPitch, 1.7);
       cutoffHz =
         safeVel >= 0.72
           ? maxCutoff
           : clamp(
-              2200 + Math.pow(safeVel / 0.72, 1.35) * (maxCutoff - 2200),
-              2200,
+              1800 + Math.pow(safeVel / 0.72, 1.35) * (maxCutoff - 1800),
+              1800,
               maxCutoff,
             );
       // Balanced player-perspective stereo image (bass left -> treble right)
@@ -769,20 +830,28 @@ export class ConcertGrandInstrument {
         buffer = safeVel >= 0.45 ? pair.forte : pair.soft;
       }
       const registerBalance = 1.0 - 0.20 * Math.pow(normPitch, 1.8);
-      gainLevel = 0.94 * Math.pow(safeVel, 1.2) * registerBalance;
+      gainLevel = 0.94 * Math.pow(safeVel, 1.22) * registerBalance;
       const maxCutoff = 15000 - 6500 * Math.pow(normPitch, 1.7);
       cutoffHz =
         safeVel >= 0.72
           ? maxCutoff
           : clamp(
-              2000 + Math.pow(safeVel / 0.72, 1.3) * (maxCutoff - 2000),
-              2000,
+              1650 + Math.pow(safeVel / 0.72, 1.3) * (maxCutoff - 1650),
+              1650,
               maxCutoff,
             );
       pan = clamp(normPitch * 0.60 - 0.30, -0.32, 0.32);
     }
 
     if (!buffer) return null;
+
+    if (softPedal > 0) {
+      gainLevel *= 1 - 0.26 * softPedal;
+      cutoffHz = Math.max(1200, cutoffHz * (1 - 0.38 * softPedal));
+    }
+    if (expr?.panOffset !== undefined) {
+      pan = clamp(pan * 0.4 + expr.panOffset * 0.6, -0.85, 0.85);
+    }
 
     if (this.activeVoices.length >= this.maxPolyphony) {
       this.stealVoice(startTime);
@@ -800,16 +869,25 @@ export class ConcertGrandInstrument {
     filter.frequency.value = cutoffHz;
 
     const gain = ctx.createGain();
-    gain.gain.value = gainLevel;
-    gain.gain.setValueAtTime(gainLevel, startTime);
+    const rawAttack = 0.0012 + 0.0032 * (1 - safeVel) + 0.0022 * softPedal;
+    const effectiveHold = durationSec !== null ? Math.max(0.035, durationSec) : null;
+    const attackRamp = effectiveHold !== null ? Math.min(rawAttack, effectiveHold * 0.35) : rawAttack;
+    gain.gain.value = 0.0001;
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(gainLevel, startTime + attackRamp);
 
     const panner = ctx.createStereoPanner();
     panner.pan.value = pan;
 
+    const targetBus =
+      expr?.trackIndex !== undefined
+        ? (this.trackBuses.get(expr.trackIndex) ?? this.inputBus)
+        : this.inputBus;
+
     source.connect(filter);
     filter.connect(gain);
     gain.connect(panner);
-    panner.connect(this.inputBus);
+    panner.connect(targetBus);
 
     const voice: ActiveVoice = {
       midi,
@@ -824,9 +902,8 @@ export class ConcertGrandInstrument {
     };
 
     const maxPlaySec = buffer.duration / pitchRatio;
-    if (durationSec !== null) {
-      const effectiveHold = Math.max(0.035, durationSec);
-      const damperSec = this.getDamperReleaseSec(midi);
+    if (effectiveHold !== null) {
+      const damperSec = this.getDamperReleaseSec(midi) * releaseScale;
       const releaseAt = startTime + effectiveHold;
       const stopAt = Math.min(startTime + maxPlaySec, releaseAt + damperSec + 0.015);
 

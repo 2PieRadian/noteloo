@@ -44,6 +44,7 @@ export const MidiTrackConfigSchema = z.object({
   hand: HandAssignmentSchema,
   notes: z.array(MidiNoteSchema),
   sustainEvents: z.array(MidiControlEventSchema).default([]),
+  controlEvents: z.array(MidiControlEventSchema).optional(),
 });
 export type MidiTrackConfig = z.infer<typeof MidiTrackConfigSchema>;
 
@@ -415,7 +416,14 @@ export const SustainModeSchema = z.enum(['auto', 'midi', 'always', 'off']);
 export type SustainMode = z.infer<typeof SustainModeSchema>;
 
 export const AudioEngineConfigSchema = z.object({
-  preset: z.enum(['concert-grand', 'rich-grand', 'electric-rhodes', 'aurora-synth', 'soft-felt']),
+  preset: z.enum([
+    'concert-grand',
+    'rich-grand',
+    'reference-grand',
+    'electric-rhodes',
+    'aurora-synth',
+    'soft-felt',
+  ]),
   masterVolume: z.number().min(0).max(2),
   reverbWet: z.number().min(0).max(1),
   eqLow: z.number().min(-12).max(12),
@@ -452,6 +460,55 @@ export const ExportSettingsSchema = z.object({
   format: z.enum(['mp4', 'webm']),
 });
 export type ExportSettings = z.infer<typeof ExportSettingsSchema>;
+
+export const AudioExportFormatSchema = z.enum(['flac', 'wav', 'mp3', 'm4a', 'aac', 'ogg']);
+export type AudioExportFormat = z.infer<typeof AudioExportFormatSchema>;
+
+export const AudioBitDepthSchema = z.union([z.literal(16), z.literal(24), z.literal(32)]);
+export type AudioBitDepth = z.infer<typeof AudioBitDepthSchema>;
+
+export const AudioSampleRateSchema = z.union([
+  z.literal(44100),
+  z.literal(48000),
+  z.literal(96000),
+]);
+export type AudioSampleRate = z.infer<typeof AudioSampleRateSchema>;
+
+export const AudioExportSettingsSchema = z.object({
+  formats: z.array(AudioExportFormatSchema).min(1),
+  sampleRate: AudioSampleRateSchema.default(48000),
+  bitDepth: AudioBitDepthSchema.default(24),
+  bitrateKbps: z.number().int().min(96).max(320).default(320),
+  faithfulMidiMode: z.boolean().default(true),
+  includeDecayTail: z.boolean().default(true),
+  normalizePeak: z.boolean().default(false),
+  preventClipping: z.boolean().default(true),
+  startTime: z.number().min(0).default(0),
+  endTime: z.number().min(0).default(0),
+});
+export type AudioExportSettings = z.infer<typeof AudioExportSettingsSchema>;
+
+export interface MidiPerformanceSummary {
+  totalNotes: number;
+  audibleNotes: number;
+  trackCount: number;
+  durationSec: number;
+  bpm: number;
+  tempoChanges: number;
+  timeSignature: [number, number];
+  minPitch: number;
+  maxPitch: number;
+  minVelocity: number;
+  maxVelocity: number;
+  avgVelocity: number;
+  sustainEventsCount: number;
+  hasHalfPedal: boolean;
+  sostenutoEventsCount: number;
+  softPedalEventsCount: number;
+  volumeEventsCount: number;
+  expressionEventsCount: number;
+  panEventsCount: number;
+}
 
 export const StudioSceneConfigSchema = z.object({
   piano: PianoConfigSchema,
