@@ -85,26 +85,78 @@ function midiToFreq(midi: number): number {
 
 /**
  * Models the Sitka spruce soundboard & bridge acoustic impedance curve
- * for the procedural fallback bank.
+ * for the procedural fallback bank, voiced for a crisp studio grand.
  */
 function soundboardResponse(freqHz: number): number {
-  const rad = 0.28 + 0.72 * ((freqHz * freqHz) / (freqHz * freqHz + 95 * 95));
+  const rad = 0.30 + 0.70 * ((freqHz * freqHz) / (freqHz * freqHz + 85 * 85));
   const logF = Math.log2(Math.max(25, freqHz));
   const bump = (centerHz: number, widthOct: number, amount: number): number =>
     amount * Math.exp(-Math.pow((logF - Math.log2(centerHz)) / widthOct, 2));
 
   const body =
     1.0 +
-    bump(115, 0.45, 0.30) +
-    bump(210, 0.40, 0.22) +
-    bump(355, 0.30, -0.14) +
-    bump(540, 0.35, 0.16) +
-    bump(890, 0.35, 0.14) +
-    bump(1450, 0.30, -0.10) +
-    bump(2250, 0.35, 0.10);
+    bump(95, 0.45, 0.20) +
+    bump(265, 0.42, -0.22) +
+    bump(580, 0.35, 0.14) +
+    bump(1100, 0.38, 0.14) +
+    bump(2400, 0.50, 0.08) +
+    bump(4600, 0.45, 0.04);
 
-  const air = 1 / Math.pow(1 + Math.pow(freqHz / 6800, 2), 0.7);
-  return rad * Math.max(0.4, body) * air;
+  const air = 1 / Math.pow(1 + Math.pow(freqHz / 9500, 2), 0.72);
+  return rad * Math.max(0.45, body) * air;
+}
+
+/**
+ * Trims MP3 decoder padding / leading dead silence while preserving the full
+ * hammer transient onset with a click-free 1 ms cosine fade-in.
+ */
+function trimLeadingSilence(channels: Float32Array[], sampleRate: number): {
+  channels: Float32Array[];
+  length: number;
+} {
+  const origLen = channels[0]?.length ?? 0;
+  if (origLen === 0) return { channels, length: 0 };
+
+  const scanLimit = Math.min(origLen, Math.round(sampleRate * 0.08));
+  let peak = 0;
+  for (let c = 0; c < channels.length; c++) {
+    const ch = channels[c]!;
+    for (let i = 0; i < scanLimit; i++) {
+      const a = Math.abs(ch[i]!);
+      if (a > peak) peak = a;
+    }
+  }
+  if (peak <= 1e-4) return { channels, length: origLen };
+
+  const thresh = Math.max(0.004, peak * 0.025);
+  let onset = 0;
+  for (let i = 0; i < scanLimit; i++) {
+    let m = 0;
+    for (let c = 0; c < channels.length; c++) {
+      const a = Math.abs(channels[c]![i]!);
+      if (a > m) m = a;
+    }
+    if (m >= thresh) {
+      onset = i;
+      break;
+    }
+  }
+
+  const preSamples = Math.round(sampleRate * 0.0015);
+  const startIdx = Math.max(0, onset - preSamples);
+  const trimmed = channels.map((ch) => new Float32Array(ch.subarray(startIdx)));
+  const newLen = trimmed[0]!.length;
+
+  const fadeSamples = Math.min(newLen, Math.max(8, Math.round(sampleRate * 0.001)));
+  for (let c = 0; c < trimmed.length; c++) {
+    const ch = trimmed[c]!;
+    for (let i = 0; i < fadeSamples; i++) {
+      ch[i]! *= 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples));
+    }
+    if (newLen > 0) ch[0] = 0;
+  }
+
+  return { channels: trimmed, length: newLen };
 }
 
 function synthesizeAnchorNotePcm(
@@ -123,16 +175,16 @@ function synthesizeAnchorNotePcm(
 
   const B =
     0.000048 * Math.pow(2, (midi - 52) / 11.2) + 0.000095 * Math.exp(-(midi - 21) / 9);
-  const strikeRatio = 1 / (7.2 + 3.2 * normPitch);
-  const rolloff = (isForte ? 1.02 : 1.38) + (isForte ? 0.40 : 0.48) * normPitch;
-  const maxEffectivePartial = isForte ? 24 - 16 * normPitch : 14 - 8.5 * normPitch;
-  const baseTauPrompt = 0.40 * Math.pow(0.24, normPitch);
+  const strikeRatio = 1 / (7.4 + 3.0 * normPitch);
+  const rolloff = (isForte ? 0.90 : 1.24) + (isForte ? 0.34 : 0.42) * normPitch;
+  const maxEffectivePartial = isForte ? 28 - 17 * normPitch : 18 - 10 * normPitch;
+  const baseTauPrompt = 0.42 * Math.pow(0.24, normPitch);
 
   const unisonCount = midi < 34 ? 1 : midi < 43 ? 2 : 3;
   const detuneCents =
     unisonCount === 1 ? [0] : unisonCount === 2 ? [-0.35, 0.38] : [0, 0.48, -0.42];
 
-  const maxPartials = Math.min(isForte ? 26 : 16, Math.floor((sampleRate * 0.42) / f0));
+  const maxPartials = Math.min(isForte ? 30 : 20, Math.floor((sampleRate * 0.44) / f0));
   for (let n = 1; n <= maxPartials; n++) {
     const fn = n * f0 * Math.sqrt(1 + B * n * n);
     if (fn >= sampleRate * 0.42) break;
@@ -189,11 +241,11 @@ function synthesizeAnchorNotePcm(
     }
   }
 
-  const hammerLevel = isForte ? 0.125 : 0.038;
+  const hammerLevel = isForte ? 0.145 : 0.048;
   const hammerModes = [
-    { f: clamp(f0 * 0.85, 95, 260), tau: 0.0085, weight: 0.55 },
-    { f: 220 + 650 * normPitch, tau: 0.0045, weight: 0.45 },
-    { f: 700 + 1600 * normPitch, tau: 0.0024, weight: isForte ? 0.30 : 0.10 },
+    { f: clamp(f0 * 0.9, 100, 260), tau: 0.0075, weight: 0.48 },
+    { f: 340 + 780 * normPitch, tau: 0.0040, weight: 0.45 },
+    { f: 1100 + 2100 * normPitch, tau: 0.0020, weight: isForte ? 0.38 : 0.14 },
   ];
   for (const hm of hammerModes) {
     const w = (2 * Math.PI * hm.f) / sampleRate;
@@ -373,11 +425,11 @@ export async function prepareConcertGrandSamples(
           const bytes = rawMp3BytesCache.get(midi);
           if (!bytes) throw new Error(`Missing raw sample ${midi}`);
           const audioBuf = await ctx.decodeAudioData(bytes.slice(0));
-          const channels: Float32Array[] = [];
+          const rawChannels: Float32Array[] = [];
           for (let c = 0; c < audioBuf.numberOfChannels; c++) {
-            channels.push(new Float32Array(audioBuf.getChannelData(c)));
+            rawChannels.push(new Float32Array(audioBuf.getChannelData(c)));
           }
-          decodedMap.set(midi, { channels, length: audioBuf.length });
+          decodedMap.set(midi, trimLeadingSilence(rawChannels, sr));
         }),
       );
       decodedSampleCacheBySr.set(sr, decodedMap);
@@ -427,6 +479,7 @@ export class ConcertGrandInstrument {
   private readonly dryGain: GainNode;
   private readonly bodyWetGain: GainNode | null = null;
   private readonly bodyConvolver: ConvolverNode | null = null;
+  private readonly subTightHighpass: BiquadFilterNode;
   private readonly warmthLowShelf: BiquadFilterNode;
   private readonly bodyPresence: BiquadFilterNode;
   private readonly singingPresence: BiquadFilterNode;
@@ -441,6 +494,7 @@ export class ConcertGrandInstrument {
   private readonly heldLiveVoices = new Map<number, ActiveVoice>();
   private readonly sustainedLiveVoices = new Map<number, ActiveVoice>();
   private sustainDown = false;
+  private noteReleaseSec = 0.38;
   private disposed = false;
 
   constructor(destination: Tone.ToneAudioNode) {
@@ -478,58 +532,64 @@ export class ConcertGrandInstrument {
       this.bodyConvolver.buffer = irBuf;
 
       this.bodyWetGain = ctx.createGain();
-      this.bodyWetGain.gain.value = 0.28;
+      this.bodyWetGain.gain.value = 0.22;
     }
 
     this.inputBus = ctx.createGain();
     this.inputBus.gain.value = 1;
 
     this.dryGain = ctx.createGain();
-    this.dryGain.gain.value = this.usingSamples ? 1.0 : 0.86;
+    this.dryGain.gain.value = this.usingSamples ? 1.0 : 0.88;
 
-    // Warm, full concert-hall grand piano mastering EQ
+    // Clean, articulate studio grand piano mastering EQ
+    this.subTightHighpass = ctx.createBiquadFilter();
+    this.subTightHighpass.type = 'highpass';
+    this.subTightHighpass.frequency.value = 28;
+    this.subTightHighpass.Q.value = 0.7;
+
     this.warmthLowShelf = ctx.createBiquadFilter();
     this.warmthLowShelf.type = 'lowshelf';
-    this.warmthLowShelf.frequency.value = 135;
-    this.warmthLowShelf.gain.value = this.usingSamples ? 2.6 : 2.0;
+    this.warmthLowShelf.frequency.value = 95;
+    this.warmthLowShelf.gain.value = this.usingSamples ? 1.2 : 1.0;
 
     this.bodyPresence = ctx.createBiquadFilter();
     this.bodyPresence.type = 'peaking';
-    this.bodyPresence.frequency.value = 285;
-    this.bodyPresence.Q.value = 0.75;
-    this.bodyPresence.gain.value = this.usingSamples ? 1.5 : 0.5;
+    this.bodyPresence.frequency.value = 265;
+    this.bodyPresence.Q.value = 0.85;
+    this.bodyPresence.gain.value = this.usingSamples ? -2.8 : -1.8;
 
     this.singingPresence = ctx.createBiquadFilter();
     this.singingPresence.type = 'peaking';
-    this.singingPresence.frequency.value = 2500;
-    this.singingPresence.Q.value = 0.7;
-    this.singingPresence.gain.value = this.usingSamples ? 1.6 : 0.8;
+    this.singingPresence.frequency.value = 1800;
+    this.singingPresence.Q.value = 0.55;
+    this.singingPresence.gain.value = this.usingSamples ? 1.4 : 1.2;
 
     this.airShelf = ctx.createBiquadFilter();
     this.airShelf.type = 'highshelf';
-    this.airShelf.frequency.value = 6200;
-    this.airShelf.gain.value = this.usingSamples ? 1.2 : -1.0;
+    this.airShelf.frequency.value = 5200;
+    this.airShelf.gain.value = this.usingSamples ? -0.6 : -0.4;
 
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -13;
-    this.compressor.knee.value = 16;
-    this.compressor.ratio.value = 2.8;
-    this.compressor.attack.value = 0.007;
-    this.compressor.release.value = 0.22;
+    this.compressor.threshold.value = -14;
+    this.compressor.knee.value = 10;
+    this.compressor.ratio.value = 2.2;
+    this.compressor.attack.value = 0.014;
+    this.compressor.release.value = 0.16;
 
     this.makeupGain = ctx.createGain();
-    this.makeupGain.gain.value = this.usingSamples ? 1.65 : 1.15;
+    this.makeupGain.gain.value = this.usingSamples ? 1.28 : 1.18;
 
     this.outputGain = new Tone.Gain(1).connect(destination);
 
     this.inputBus.connect(this.dryGain);
-    this.dryGain.connect(this.warmthLowShelf);
+    this.dryGain.connect(this.subTightHighpass);
     if (this.bodyConvolver && this.bodyWetGain) {
       this.inputBus.connect(this.bodyConvolver);
       this.bodyConvolver.connect(this.bodyWetGain);
-      this.bodyWetGain.connect(this.warmthLowShelf);
+      this.bodyWetGain.connect(this.subTightHighpass);
     }
 
+    this.subTightHighpass.connect(this.warmthLowShelf);
     this.warmthLowShelf.connect(this.bodyPresence);
     this.bodyPresence.connect(this.singingPresence);
     this.singingPresence.connect(this.airShelf);
@@ -590,6 +650,10 @@ export class ConcertGrandInstrument {
     this.sustainDown = down;
   }
 
+  setNoteRelease(releaseSec: number): void {
+    this.noteReleaseSec = clamp(releaseSec, 0.05, 3.0);
+  }
+
   releaseAll(time = Tone.now()): void {
     this.heldLiveVoices.clear();
     this.sustainedLiveVoices.clear();
@@ -613,6 +677,7 @@ export class ConcertGrandInstrument {
       this.dryGain.disconnect();
       this.bodyConvolver?.disconnect();
       this.bodyWetGain?.disconnect();
+      this.subTightHighpass.disconnect();
       this.warmthLowShelf.disconnect();
       this.bodyPresence.disconnect();
       this.singingPresence.disconnect();
@@ -626,11 +691,34 @@ export class ConcertGrandInstrument {
   }
 
   private getDamperReleaseSec(midi: number): number {
+    const base = clamp(this.noteReleaseSec, 0.05, 3.0);
     // Top treble keys (above F#6) on a concert grand have no dampers and ring naturally
-    if (midi >= 90) return 0.9;
-    if (midi < 42) return 0.22;
-    if (midi < 72) return 0.17;
-    return 0.14;
+    if (midi >= 90) return clamp(Math.max(0.55, base * 1.65), 0.25, 4.0);
+    if (midi < 42) return clamp(base * 1.32, 0.06, 3.5);
+    if (midi < 72) return base;
+    return clamp(base * 0.84, 0.05, 3.0);
+  }
+
+  private scheduleAcousticRelease(
+    param: AudioParam,
+    startGain: number,
+    releaseAt: number,
+    releaseSec: number,
+  ): void {
+    const safeStart = Math.max(0.0002, startGain);
+    if (releaseSec <= 0.08) {
+      param.exponentialRampToValueAtTime(0.0001, releaseAt + releaseSec);
+      param.linearRampToValueAtTime(0, releaseAt + releaseSec + 0.006);
+      return;
+    }
+    // Two-stage acoustic piano damper curve:
+    // 1) Felt damper drops immediate string energy cleanly (~60ms) so notes separate crisply
+    // 2) Soundboard & sympathetic body ring decays smoothly over the full acoustic release tail
+    const clampTime = Math.min(0.065, releaseSec * 0.25);
+    const clampTarget = Math.max(0.0002, safeStart * 0.42);
+    param.exponentialRampToValueAtTime(clampTarget, releaseAt + clampTime);
+    param.exponentialRampToValueAtTime(0.0001, releaseAt + releaseSec);
+    param.linearRampToValueAtTime(0, releaseAt + releaseSec + 0.008);
   }
 
   private spawnVoice(
@@ -650,27 +738,42 @@ export class ConcertGrandInstrument {
     let cutoffHz: number;
     let pan: number;
 
-    const f0 = midiToFreq(clampedMidi);
-
     if (this.usingSamples) {
       anchorMidi = findNearestInList(clampedMidi, SALAMANDER_ANCHOR_MIDIS);
       buffer = this.sampleBuffers.get(anchorMidi);
-      // Compensate natural mid/treble attenuation in Salamander recordings so melodies sing warmly
-      const registerCompensation = 1.15 + 1.05 * Math.pow(normPitch, 0.72);
-      gainLevel = 1.05 * Math.pow(safeVel, 1.25) * registerCompensation;
-      // Soft notes stay velvety warm; mf/ff open completely to full acoustic spectrum
-      cutoffHz = safeVel >= 0.65 ? 18500 : clamp(f0 * (3.6 + safeVel * 16), 750, 16500);
-      // Preserve real stereo room mics with subtle left-bass to right-treble tilt
-      pan = clamp(normPitch * 0.36 - 0.18, -0.2, 0.2);
+      // Taper upper-octave gain gently so treble notes sing smoothly without ear fatigue
+      const registerBalance = 1.0 - 0.22 * Math.pow(normPitch, 1.8);
+      gainLevel = 0.90 * Math.pow(safeVel, 1.18) * registerBalance;
+      // Pitch-aware top cutoff tames extreme 8-14 kHz shrillness on top octave keys
+      const maxCutoff = 16500 - 7500 * Math.pow(normPitch, 1.7);
+      cutoffHz =
+        safeVel >= 0.72
+          ? maxCutoff
+          : clamp(
+              2200 + Math.pow(safeVel / 0.72, 1.35) * (maxCutoff - 2200),
+              2200,
+              maxCutoff,
+            );
+      // Balanced player-perspective stereo image (bass left -> treble right)
+      pan = clamp(normPitch * 0.48 - 0.24, -0.26, 0.26);
     } else {
       anchorMidi = findNearestInList(clampedMidi, ANCHOR_MIDIS);
       const pair = this.synthBuffers.get(anchorMidi);
       if (pair) {
-        buffer = safeVel >= 0.48 ? pair.forte : pair.soft;
+        buffer = safeVel >= 0.45 ? pair.forte : pair.soft;
       }
-      gainLevel = 0.98 * Math.pow(safeVel, 1.32);
-      cutoffHz = clamp(f0 * (2.2 + Math.pow(safeVel, 1.15) * 14.5), 420, 13500);
-      pan = clamp(normPitch * 0.72 - 0.36, -0.38, 0.38);
+      const registerBalance = 1.0 - 0.20 * Math.pow(normPitch, 1.8);
+      gainLevel = 0.94 * Math.pow(safeVel, 1.2) * registerBalance;
+      const maxCutoff = 15000 - 6500 * Math.pow(normPitch, 1.7);
+      cutoffHz =
+        safeVel >= 0.72
+          ? maxCutoff
+          : clamp(
+              2000 + Math.pow(safeVel / 0.72, 1.3) * (maxCutoff - 2000),
+              2000,
+              maxCutoff,
+            );
+      pan = clamp(normPitch * 0.60 - 0.30, -0.32, 0.32);
     }
 
     if (!buffer) return null;
@@ -716,7 +819,7 @@ export class ConcertGrandInstrument {
 
     const maxPlaySec = buffer.duration / pitchRatio;
     if (durationSec !== null) {
-      const effectiveHold = midi >= 90 ? Math.max(durationSec, 0.85) : Math.max(0.04, durationSec);
+      const effectiveHold = Math.max(0.035, durationSec);
       const damperSec = this.getDamperReleaseSec(midi);
       const releaseAt = startTime + effectiveHold;
       const stopAt = Math.min(startTime + maxPlaySec, releaseAt + damperSec + 0.015);
@@ -724,8 +827,7 @@ export class ConcertGrandInstrument {
       voice.releaseScheduledAt = releaseAt;
       if (releaseAt < startTime + maxPlaySec - 0.01) {
         gain.gain.setValueAtTime(gainLevel, releaseAt);
-        gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt + damperSec);
-        gain.gain.linearRampToValueAtTime(0, releaseAt + damperSec + 0.006);
+        this.scheduleAcousticRelease(gain.gain, gainLevel, releaseAt, damperSec);
       }
       source.start(startTime);
       source.stop(stopAt);
@@ -764,8 +866,7 @@ export class ConcertGrandInstrument {
         param.cancelScheduledValues(atTime);
         param.setValueAtTime(Math.max(0.0001, voice.peakGain * 0.7), atTime);
       }
-      param.exponentialRampToValueAtTime(0.0001, atTime + releaseSec);
-      param.linearRampToValueAtTime(0, atTime + releaseSec + 0.008);
+      this.scheduleAcousticRelease(param, voice.peakGain * 0.7, atTime, releaseSec);
       voice.source.stop(atTime + releaseSec + 0.014);
     } catch {
       this.cleanupVoice(voice);

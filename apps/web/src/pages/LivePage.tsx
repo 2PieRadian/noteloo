@@ -81,6 +81,18 @@ export function LivePage(): React.JSX.Element {
   const [keyHeight2D, setKeyHeight2D] = useState(1);
   const [highlightKeys3D, setHighlightKeys3D] = useState(false);
   const [highlightKeys2D, setHighlightKeys2D] = useState(true);
+  const [noteRelease, setNoteRelease] = useState(DEFAULT_SCENE_CONFIG.audio.noteRelease);
+  const [sustainLocked, setSustainLocked] = useState(false);
+  const liveAudioConfig = useMemo(
+    () => ({
+      ...DEFAULT_SCENE_CONFIG.audio,
+      noteRelease,
+      sustainMode: sustainLocked ? ('always' as const) : DEFAULT_SCENE_CONFIG.audio.sustainMode,
+    }),
+    [noteRelease, sustainLocked],
+  );
+  const liveAudioConfigRef = useRef(liveAudioConfig);
+  liveAudioConfigRef.current = liveAudioConfig;
 
   // Recording live performance to MIDI
   const [isRecording, setIsRecording] = useState(false);
@@ -136,7 +148,7 @@ export function LivePage(): React.JSX.Element {
       openRecordedNotesRef.current.set(midi, { startSec: Math.max(0, t), velocity });
     }
 
-    await audioEngine.ensureStarted(DEFAULT_SCENE_CONFIG.audio);
+    await audioEngine.ensureStarted(liveAudioConfigRef.current);
     if (physicallyHeldRef.current.has(midi)) {
       audioEngine.noteOn(midi, velocity);
     }
@@ -212,6 +224,25 @@ export function LivePage(): React.JSX.Element {
   }, [pianoModel, liveViewMode, keyHeight2D, highlightKeys3D, highlightKeys2D]);
 
   useEffect(() => {
+    audioEngine.applyConfig(liveAudioConfig);
+  }, [audioEngine, liveAudioConfig]);
+
+  const applyLiveSustain = (down: boolean, velocity = down ? 1 : 0) => {
+    sustainActiveRef.current = down;
+    setSustainActive(down);
+    audioEngine.setSustain(down);
+    if (isRecordingRef.current) {
+      const t = Math.max(0, (performance.now() - recordStartPerfRef.current) / 1000);
+      recordedSustainEventsRef.current.push({
+        time: Number(t.toFixed(4)),
+        number: 64,
+        value: Number(velocity.toFixed(3)),
+        name: 'sustain',
+      });
+    }
+  };
+
+  useEffect(() => {
     preloadConcertGrandSamples();
     const unsubDevices = midiManager.onDevicesChanged((list) => {
       setDevices(list);
@@ -222,19 +253,7 @@ export function LivePage(): React.JSX.Element {
       } else if (ev.type === 'note-off') {
         triggerNoteOff(ev.midi);
       } else if (ev.type === 'sustain') {
-        const down = Boolean(ev.sustainDown);
-        sustainActiveRef.current = down;
-        setSustainActive(down);
-        audioEngine.setSustain(down);
-        if (isRecordingRef.current) {
-          const t = Math.max(0, (performance.now() - recordStartPerfRef.current) / 1000);
-          recordedSustainEventsRef.current.push({
-            time: Number(t.toFixed(4)),
-            number: 64,
-            value: Number(ev.velocity.toFixed(3)),
-            name: 'sustain',
-          });
-        }
+        applyLiveSustain(Boolean(ev.sustainDown), ev.velocity);
       }
     });
 
@@ -253,6 +272,11 @@ export function LivePage(): React.JSX.Element {
       if (e.repeat) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        applyLiveSustain(true, 1);
+        return;
+      }
       const midi = QWERTY_TO_MIDI[e.key.toLowerCase()];
       if (midi !== undefined && !held.has(e.key.toLowerCase())) {
         held.add(e.key.toLowerCase());
@@ -260,6 +284,11 @@ export function LivePage(): React.JSX.Element {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        applyLiveSustain(false, 0);
+        return;
+      }
       const k = e.key.toLowerCase();
       const midi = QWERTY_TO_MIDI[k];
       if (midi !== undefined) {
@@ -539,12 +568,37 @@ export function LivePage(): React.JSX.Element {
 
       {/* Interactive Virtual / QWERTY Fallback Strip */}
       <div className="border-t border-[#292933] bg-[#121216] px-4 py-3 noteloo-interactive">
-        <div className="mb-2 flex items-center justify-between text-[11px] text-[#A1A1AA]">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#A1A1AA]">
           <span className="inline-flex items-center gap-1.5">
             <Piano className="h-3.5 w-3.5 text-[#8B5CF6]" />
-            Interactive Piano Strip — Play with mouse, touch, or QWERTY keys (A–L)
+            Interactive Piano Strip — Play with mouse, touch, or QWERTY keys (A–L, Space = Sustain)
           </span>
-          <span className="font-mono">Middle C = A (C4)</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1">
+              <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Release</span>
+              <Slider
+                aria-label="Acoustic Release"
+                className="w-20"
+                value={[noteRelease]}
+                min={0.05}
+                max={2.5}
+                step={0.05}
+                onValueChange={([v]) => v !== undefined && setNoteRelease(v)}
+              />
+              <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
+                {noteRelease.toFixed(2)}s
+              </span>
+            </div>
+            <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1">
+              <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Hold Sustain</span>
+              <Switch
+                aria-label="Hold Sustain Pedal"
+                checked={sustainLocked}
+                onCheckedChange={(v) => setSustainLocked(v)}
+              />
+            </div>
+            <span className="font-mono">Middle C = A (C4)</span>
+          </div>
         </div>
         <div className="flex h-16 gap-1 overflow-x-auto">
           {ON_SCREEN_KEYS.map((midi) => {

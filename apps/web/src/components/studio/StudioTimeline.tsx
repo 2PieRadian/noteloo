@@ -166,7 +166,10 @@ export function StudioTimeline({
       setPlayheadSec(paused);
       setPlaying(false);
     } else {
-      const idx = buildMidiIndex(project.midi);
+      const idx = buildMidiIndex(project.midi, {
+        sustainMode: project.scene.audio.sustainMode,
+        sustainAmount: project.scene.audio.sustainAmount,
+      });
       const startAt = currentSecDisplay >= duration ? 0 : currentSecDisplay;
       audioEngine.startPlayback(idx.audioNotes, startAt, project.scene.audio.playbackRate);
       setPlaying(true);

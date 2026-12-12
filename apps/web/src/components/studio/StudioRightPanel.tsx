@@ -6,6 +6,7 @@ import {
   type EffectDirection,
   type PianoKeyFinish,
   type StudioSelection,
+  type SustainMode,
 } from '@noteloo/shared';
 import {
   Button,
@@ -400,6 +401,43 @@ export function StudioRightPanel(): React.JSX.Element {
                   step={0.05}
                   onChange={(v) => updateAudio({ reverbWet: v })}
                 />
+                <SliderRow
+                  label="Acoustic Release"
+                  value={scene.audio.noteRelease ?? 0.38}
+                  min={0.05}
+                  max={2.5}
+                  step={0.05}
+                  suffix="s"
+                  onChange={(v) => updateAudio({ noteRelease: v })}
+                />
+                <div className="space-y-1.5">
+                  <Label>Sustain Pedal</Label>
+                  <Select
+                    value={scene.audio.sustainMode ?? 'auto'}
+                    onValueChange={(v) => updateAudio({ sustainMode: v as SustainMode })}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">Auto (Smart Pedal)</SelectItem>
+                      <SelectItem value="midi">MIDI CC 64 Only</SelectItem>
+                      <SelectItem value="always">Always Sustained</SelectItem>
+                      <SelectItem value="off">Off</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                {(scene.audio.sustainMode ?? 'auto') !== 'off' && (
+                  <SliderRow
+                    label="Sustain Hold"
+                    value={Math.round((scene.audio.sustainAmount ?? 0.65) * 100)}
+                    min={0}
+                    max={100}
+                    step={5}
+                    suffix="%"
+                    onChange={(v) => updateAudio({ sustainAmount: v / 100 })}
+                  />
+                )}
               </div>
             </>
           )}

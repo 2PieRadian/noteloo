@@ -152,6 +152,10 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         ...project.scene.notes,
         trailLength: 0,
       },
+      audio: {
+        ...DEFAULT_SCENE_CONFIG.audio,
+        ...project.scene.audio,
+      },
       effects: cleanedEffects,
     };
     const normalizedMidi: ParsedMidi | null = project.midi

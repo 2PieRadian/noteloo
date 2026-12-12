@@ -72,8 +72,14 @@ export function StudioViewport3D({
   const isPlayingRef = useRef(isPlaying);
   const projectRef = useRef(project);
   const midiIndex = useMemo(
-    () => (project?.midi ? buildMidiIndex(project.midi) : null),
-    [project?.midi],
+    () =>
+      project?.midi
+        ? buildMidiIndex(project.midi, {
+            sustainMode: project.scene.audio.sustainMode,
+            sustainAmount: project.scene.audio.sustainAmount,
+          })
+        : null,
+    [project?.midi, project?.scene.audio.sustainMode, project?.scene.audio.sustainAmount],
   );
   const metronomeBeats = useMemo(
     () => buildMidiMetronomeBeats(project?.midi ?? null, project?.duration ?? 0),
@@ -83,6 +89,12 @@ export function StudioViewport3D({
   isPlayingRef.current = isPlaying;
   projectRef.current = project;
   midiIndexRef.current = midiIndex;
+
+  useEffect(() => {
+    if (midiIndex && isPlaying) {
+      audioEngine.setActiveNotes(midiIndex.audioNotes);
+    }
+  }, [audioEngine, midiIndex, isPlaying]);
 
   useEffect(() => {
     audioEngine.setMetronomeBeats(metronomeBeats);
@@ -175,7 +187,12 @@ export function StudioViewport3D({
       let nextTime = rawTime;
       if (proj.loopEnabled && proj.loopEnd > proj.loopStart && nextTime >= proj.loopEnd) {
         nextTime = proj.loopStart;
-        const idx = midiIndexRef.current ?? buildMidiIndex(proj.midi);
+        const idx =
+          midiIndexRef.current ??
+          buildMidiIndex(proj.midi, {
+            sustainMode: proj.scene.audio.sustainMode,
+            sustainAmount: proj.scene.audio.sustainAmount,
+          });
         audioEngine.seek(nextTime, idx.audioNotes);
       } else if (nextTime >= proj.duration) {
         audioEngine.pausePlayback();
@@ -277,7 +294,10 @@ export function StudioViewport3D({
       setPlayheadSec(pausedAt);
       setPlaying(false);
     } else {
-      const idx = buildMidiIndex(project.midi);
+      const idx = buildMidiIndex(project.midi, {
+        sustainMode: project.scene.audio.sustainMode,
+        sustainAmount: project.scene.audio.sustainAmount,
+      });
       const startAt = songTimeRef.current >= project.duration ? 0 : songTimeRef.current;
       songTimeRef.current = startAt;
       audioEngine.startPlayback(idx.audioNotes, startAt, project.scene.audio.playbackRate);

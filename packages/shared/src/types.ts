@@ -403,6 +403,9 @@ export const TimelineTrackSchema = z.object({
 });
 export type TimelineTrack = z.infer<typeof TimelineTrackSchema>;
 
+export const SustainModeSchema = z.enum(['auto', 'midi', 'always', 'off']);
+export type SustainMode = z.infer<typeof SustainModeSchema>;
+
 export const AudioEngineConfigSchema = z.object({
   preset: z.enum(['concert-grand', 'electric-rhodes', 'aurora-synth', 'soft-felt']),
   masterVolume: z.number().min(0).max(2),
@@ -410,6 +413,9 @@ export const AudioEngineConfigSchema = z.object({
   eqLow: z.number().min(-12).max(12),
   eqHigh: z.number().min(-12).max(12),
   playbackRate: z.number().min(0.25).max(2),
+  noteRelease: z.number().min(0.05).max(3.0).default(0.38),
+  sustainMode: SustainModeSchema.default('auto'),
+  sustainAmount: z.number().min(0).max(1).default(0.65),
 });
 export type AudioEngineConfig = z.infer<typeof AudioEngineConfigSchema>;
 

@@ -326,6 +326,136 @@ describe('Live Web MIDI Input & Sustain Pedal', () => {
       audioNotes.map((n) => n.audioDuration),
     );
   });
+
+  it('supports customizable sustain modes and cross-channel CC 64 sharing without altering note duration', () => {
+    const noPedalMidi: ParsedMidi = {
+      id: 'no-pedal-test',
+      fileName: 'no-pedal.mid',
+      name: 'No Pedal Test',
+      duration: 5,
+      ppq: 480,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tempos: [{ time: 0, ticks: 0, bpm: 120 }],
+      totalNotes: 3,
+      minPitch: 48,
+      maxPitch: 72,
+      tracks: [
+        {
+          index: 0,
+          name: 'Left Hand',
+          instrument: 'Acoustic Grand Piano',
+          channel: 0,
+          noteCount: 2,
+          color: '#8B5CF6',
+          muted: false,
+          solo: false,
+          visible: true,
+          hand: 'left',
+          notes: [
+            {
+              id: 'b0',
+              midi: 48,
+              name: 'C3',
+              time: 0.0,
+              duration: 0.25,
+              velocity: 0.8,
+              ticks: 0,
+              durationTicks: 240,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'left',
+            },
+            {
+              id: 'b1',
+              midi: 48,
+              name: 'C3',
+              time: 1.0,
+              duration: 0.25,
+              velocity: 0.8,
+              ticks: 960,
+              durationTicks: 240,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'left',
+            },
+          ],
+          sustainEvents: [],
+        },
+        {
+          index: 1,
+          name: 'Right Hand',
+          instrument: 'Acoustic Grand Piano',
+          channel: 1,
+          noteCount: 1,
+          color: '#22D3EE',
+          muted: false,
+          solo: false,
+          visible: true,
+          hand: 'right',
+          notes: [
+            {
+              id: 'r0',
+              midi: 72,
+              name: 'C5',
+              time: 0.2,
+              duration: 0.2,
+              velocity: 0.85,
+              ticks: 192,
+              durationTicks: 192,
+              trackIndex: 1,
+              channel: 1,
+              hand: 'right',
+            },
+          ],
+          sustainEvents: [],
+        },
+      ],
+    };
+
+    // Auto mode extends notes on MIDIs without CC 64 while clamping repeated same-pitch notes
+    const autoNotes = resolveSustainedAudioNotes(noPedalMidi, {
+      sustainMode: 'auto',
+      sustainAmount: 0.65,
+    });
+    expect(autoNotes[0]?.audioDuration).toBeCloseTo(1.0, 4); // C3 at 0.0 clamped by next C3 at 1.0
+    expect(autoNotes[1]?.audioDuration).toBeGreaterThan(1.0); // C5 at 0.2 extended cleanly
+    expect(autoNotes[2]?.audioDuration).toBeGreaterThan(1.0); // C3 at 1.0 extended cleanly
+
+    // MIDI-only and Off modes keep exact written key durations when no CC 64 exists
+    expect(
+      resolveSustainedAudioNotes(noPedalMidi, { sustainMode: 'midi', sustainAmount: 0.65 }).map(
+        (n) => n.audioDuration,
+      ),
+    ).toEqual([0.25, 0.2, 0.25]);
+    expect(
+      resolveSustainedAudioNotes(noPedalMidi, { sustainMode: 'off', sustainAmount: 1 }).map(
+        (n) => n.audioDuration,
+      ),
+    ).toEqual([0.25, 0.2, 0.25]);
+
+    // Cross-channel CC 64 events on Track 1 sustain Track 0 notes as well
+    const crossChannelMidi: ParsedMidi = {
+      ...noPedalMidi,
+      tracks: [
+        noPedalMidi.tracks[0]!,
+        {
+          ...noPedalMidi.tracks[1]!,
+          sustainEvents: [
+            { time: 0.0, number: 64, value: 1.0, name: 'sustain' },
+            { time: 2.5, number: 64, value: 0.0, name: 'sustain' },
+          ],
+        },
+      ],
+    };
+    const shared = resolveSustainedAudioNotes(crossChannelMidi, {
+      sustainMode: 'midi',
+      sustainAmount: 0.65,
+    });
+    expect(shared[0]?.audioDuration).toBeCloseTo(1.0, 4); // C3 at 0.0 -> next C3 at 1.0
+    expect(shared[1]?.audioDuration).toBeCloseTo(2.3, 4); // C5 at 0.2 -> pedal up at 2.5
+    expect(shared[2]?.audioDuration).toBeCloseTo(1.5, 4); // C3 at 1.0 -> pedal up at 2.5
+  });
 });
 
 describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
@@ -383,6 +513,19 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(() =>
       AudioEngineConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.audio, masterVolume: -0.1 }),
     ).toThrow();
+
+    // Legacy audio config without release/sustain fields gets acoustic defaults
+    const legacyAudio = AudioEngineConfigSchema.parse({
+      preset: 'concert-grand',
+      masterVolume: 0.9,
+      reverbWet: 0.2,
+      eqLow: 0,
+      eqHigh: 1,
+      playbackRate: 1,
+    });
+    expect(legacyAudio.noteRelease).toBeCloseTo(0.38, 4);
+    expect(legacyAudio.sustainMode).toBe('auto');
+    expect(legacyAudio.sustainAmount).toBeCloseTo(0.65, 4);
   });
 
   it('defaults falling notes to simple customizable rectangles without trails or default overlays', () => {

@@ -63,13 +63,31 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
   }
 
   const tracks: MidiTrackConfig[] = [];
+  const orphanSustainByChannel = new Map<number, MidiControlEvent[]>();
+  const allOrphanSustain: MidiControlEvent[] = [];
   let totalNotes = 0;
   let minPitch = 108;
   let maxPitch = 21;
 
   rawMidi.tracks.forEach((track) => {
+    const trackSustainEvents: MidiControlEvent[] = (track.controlChanges?.[64] ?? []).map((cc) => ({
+      time: Number(cc.time.toFixed(4)),
+      number: 64,
+      value: Number(cc.value.toFixed(3)),
+      name: 'sustain',
+    }));
+
     const validNotes = track.notes.filter((n) => n.midi >= 21 && n.midi <= 108 && n.duration > 0);
-    if (validNotes.length === 0) return;
+    if (validNotes.length === 0) {
+      if (trackSustainEvents.length > 0) {
+        const ch = track.channel ?? 0;
+        const list = orphanSustainByChannel.get(ch) ?? [];
+        list.push(...trackSustainEvents);
+        orphanSustainByChannel.set(ch, list);
+        allOrphanSustain.push(...trackSustainEvents);
+      }
+      return;
+    }
 
     const avgPitch = validNotes.reduce((acc, n) => acc + n.midi, 0) / validNotes.length;
     const defaultHand: HandAssignment = avgPitch < 60 ? 'left' : 'right';
@@ -94,12 +112,7 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
       })
       .sort((a, b) => a.time - b.time);
 
-    const sustainEvents: MidiControlEvent[] = (track.controlChanges?.[64] ?? []).map((cc) => ({
-      time: Number(cc.time.toFixed(4)),
-      number: 64,
-      value: Number(cc.value.toFixed(3)),
-      name: 'sustain',
-    }));
+    const sustainEvents = trackSustainEvents;
 
     totalNotes += mappedNotes.length;
 
@@ -124,6 +137,21 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
       'This MIDI file contains no playable piano notes (range A0–C8).',
       'NO_NOTES',
     );
+  }
+
+  // Attach any CC 64 sustain events from note-less pedal/conductor tracks
+  if (allOrphanSustain.length > 0 && tracks.length > 0) {
+    let attachedToMatch = false;
+    for (const tr of tracks) {
+      const chEvents = orphanSustainByChannel.get(tr.channel);
+      if (chEvents && chEvents.length > 0 && tr.sustainEvents.length === 0) {
+        tr.sustainEvents = [...chEvents].sort((a, b) => a.time - b.time);
+        attachedToMatch = true;
+      }
+    }
+    if (!attachedToMatch && tracks[0]!.sustainEvents.length === 0) {
+      tracks[0]!.sustainEvents = [...allOrphanSustain].sort((a, b) => a.time - b.time);
+    }
   }
 
   const tempos = (rawMidi.header.tempos ?? []).map((t) => ({

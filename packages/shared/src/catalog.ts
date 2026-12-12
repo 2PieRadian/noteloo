@@ -303,11 +303,14 @@ export const DEFAULT_SCENE_CONFIG: StudioSceneConfig = {
   effects: createDefaultEffects(),
   audio: {
     preset: 'concert-grand',
-    masterVolume: 0.85,
-    reverbWet: 0.35,
-    eqLow: 1,
-    eqHigh: 2,
+    masterVolume: 0.9,
+    reverbWet: 0.24,
+    eqLow: 0,
+    eqHigh: 0,
     playbackRate: 1,
+    noteRelease: 0.38,
+    sustainMode: 'auto',
+    sustainAmount: 0.65,
   },
 };
 

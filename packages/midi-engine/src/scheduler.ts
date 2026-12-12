@@ -4,6 +4,7 @@ import {
   type MidiNote,
   type MidiTrackConfig,
   type ParsedMidi,
+  type SustainResolutionOptions,
 } from '@noteloo/shared';
 
 export interface ActiveNoteSlice {
@@ -132,7 +133,10 @@ export function buildMidiMetronomeBeats(
   return beats;
 }
 
-export function buildMidiIndex(midi: ParsedMidi | null): FlattenedMidiIndex {
+export function buildMidiIndex(
+  midi: ParsedMidi | null,
+  sustainOptions?: SustainResolutionOptions,
+): FlattenedMidiIndex {
   if (!midi) {
     return { notes: [], audioNotes: [], trackByIndex: new Map(), maxNoteDuration: 0 };
   }
@@ -155,7 +159,7 @@ export function buildMidiIndex(midi: ParsedMidi | null): FlattenedMidiIndex {
   allNotes.sort((a, b) => a.time - b.time);
   return {
     notes: allNotes,
-    audioNotes: resolveSustainedAudioNotes(midi),
+    audioNotes: resolveSustainedAudioNotes(midi, sustainOptions),
     trackByIndex,
     maxNoteDuration,
   };
