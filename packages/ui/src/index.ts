@@ -16,3 +16,4 @@ export * from './components/dialog.js';
 export * from './components/select.js';
 export * from './components/dropdown-menu.js';
 export * from './components/popover.js';
+export * from './components/color-picker.js';

@@ -16,6 +16,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  ColorPicker,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -235,11 +236,11 @@ export function MarketplacePage(): React.JSX.Element {
               </div>
               <div className="space-y-1.5">
                 <Label>Accent Color</Label>
-                <input
-                  type="color"
+                <ColorPicker
                   value={accentColor}
-                  onChange={(e) => setAccentColor(e.target.value)}
-                  className="h-8 w-full cursor-pointer rounded border border-[#292933] bg-[#09090B]"
+                  onChange={setAccentColor}
+                  aria-label="Accent Color"
+                  className="h-8 w-full"
                 />
               </div>
             </div>

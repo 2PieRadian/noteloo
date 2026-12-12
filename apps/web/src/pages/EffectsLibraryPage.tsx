@@ -18,6 +18,7 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  ColorPicker,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -222,12 +223,15 @@ export function EffectsLibraryPage(): React.JSX.Element {
               </div>
               <div className="flex items-center justify-between">
                 <Label>Primary Color</Label>
-                <input
-                  type="color"
-                  value={color}
-                  onChange={(e) => setColor(e.target.value)}
-                  className="h-8 w-14 cursor-pointer rounded border border-[#292933] bg-[#09090B]"
-                />
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-xs text-[#A1A1AA]">{color.toUpperCase()}</span>
+                  <ColorPicker
+                    value={color}
+                    onChange={setColor}
+                    aria-label="Primary Color"
+                    className="h-8 w-14"
+                  />
+                </div>
               </div>
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" onClick={() => setEditingEffect(null)}>

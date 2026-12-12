@@ -14,6 +14,7 @@ import { useStudioStore } from '@noteloo/editor-core';
 import {
   Badge,
   Button,
+  ColorPicker,
   Label,
   ScrollArea,
   Select,
@@ -203,12 +204,12 @@ export function StudioLeftPanel(): React.JSX.Element {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="color"
+                          <ColorPicker
                             value={track.color}
-                            onChange={(e) => setTrackColor(track.index, e.target.value)}
+                            onChange={(hex) => setTrackColor(track.index, hex)}
                             aria-label={`Color for ${track.name}`}
-                            className="h-5 w-5 shrink-0 cursor-pointer rounded border border-[#292933] bg-transparent"
+                            align="start"
+                            className="h-5 w-5"
                           />
                           <span className="truncate text-xs font-medium text-[#E4E4E7]">
                             {track.name}

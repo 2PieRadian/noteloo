@@ -9,6 +9,7 @@ import {
 } from '@noteloo/shared';
 import {
   Button,
+  ColorPicker,
   Label,
   ScrollArea,
   Select,
@@ -70,13 +71,8 @@ function ColorRow({
     <div className="flex items-center justify-between">
       <Label>{label}</Label>
       <div className="flex items-center gap-2">
-        <span className="font-mono text-[10px] text-[#A1A1AA]">{value}</span>
-        <input
-          type="color"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          className="h-6 w-9 cursor-pointer rounded border border-[#292933] bg-[#09090B]"
-        />
+        <span className="font-mono text-[10px] text-[#A1A1AA]">{value.toUpperCase()}</span>
+        <ColorPicker value={value} onChange={onChange} aria-label={label} align="end" />
       </div>
     </div>
   );
