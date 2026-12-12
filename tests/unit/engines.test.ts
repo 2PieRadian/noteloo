@@ -10,6 +10,7 @@ import {
   buildDemoMidiBytes,
   repairMidiTextEncoding,
   resolveKeyBorderRadii,
+  resolveSolidNoteColor,
   resolveSustainedAudioNotes,
   type ParsedMidi,
 } from '@noteloo/shared';
@@ -951,7 +952,8 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
   });
 
   it('supports distinct left and right hand pressed key colors across schema, scheduler, and store', () => {
-    expect(DEFAULT_SCENE_CONFIG.piano.leftHandAccentGlowColor).toBe('#22D3EE');
+    expect(DEFAULT_SCENE_CONFIG.piano.leftHandAccentGlowColor).toBe('#EF4444');
+    expect(DEFAULT_SCENE_CONFIG.piano.accentGlowColor).toBe('#EF4444');
 
     const parsedWithoutLeft = PianoConfigSchema.parse({
       model: 'concert-grand',
@@ -966,7 +968,7 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
       showKeyLabels: false,
       reflectivity: 0.7,
     });
-    expect(parsedWithoutLeft.leftHandAccentGlowColor).toBe('#22D3EE');
+    expect(parsedWithoutLeft.leftHandAccentGlowColor).toBe('#EF4444');
 
     const customPiano = PianoConfigSchema.parse({
       ...DEFAULT_SCENE_CONFIG.piano,
@@ -1076,10 +1078,81 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
 
     const proj = createBlankLocalProject('u-left-press');
     useStudioStore.getState().loadProject(proj);
+    expect(useStudioStore.getState().project?.scene.piano.leftHandAccentGlowColor).toBe('#EF4444');
     useStudioStore.getState().updatePiano({ leftHandAccentGlowColor: '#14B8A6' });
     expect(useStudioStore.getState().project?.scene.piano.leftHandAccentGlowColor).toBe('#14B8A6');
     useStudioStore.getState().undo();
-    expect(useStudioStore.getState().project?.scene.piano.leftHandAccentGlowColor).toBe('#22D3EE');
+    expect(useStudioStore.getState().project?.scene.piano.leftHandAccentGlowColor).toBe('#EF4444');
+  });
+
+  it('supports solid-mode white/black key colors and auto-syncs pressed key colors from Notes unless manually overridden in Piano', () => {
+    expect(
+      resolveSolidNoteColor(
+        {
+          solidColor: '#EF4444',
+          solidSplitByKeyType: false,
+          solidWhiteKeyColor: '#22C55E',
+          solidBlackKeyColor: '#3B82F6',
+        },
+        true,
+      ),
+    ).toBe('#EF4444');
+
+    const splitNotes = {
+      colorMode: 'solid' as const,
+      solidColor: '#EF4444',
+      solidSplitByKeyType: true,
+      solidWhiteKeyColor: '#22C55E',
+      solidBlackKeyColor: '#3B82F6',
+    };
+    expect(resolveSolidNoteColor(splitNotes, false)).toBe('#22C55E');
+    expect(resolveSolidNoteColor(splitNotes, true)).toBe('#3B82F6');
+
+    const proj = createBlankLocalProject('u-sync-pressed');
+    useStudioStore.getState().loadProject(proj);
+
+    // 1. Changing Notes solidColor auto-updates both pressed key colors
+    useStudioStore.getState().updateNotes({ solidColor: '#10B981' });
+    let scene = useStudioStore.getState().project!.scene;
+    expect(scene.piano.leftHandAccentGlowColor).toBe('#10B981');
+    expect(scene.piano.accentGlowColor).toBe('#10B981');
+
+    // 2. Enabling white/black split in solid mode highlights white vs black pressed keys accordingly
+    useStudioStore.getState().updateNotes({
+      solidSplitByKeyType: true,
+      solidWhiteKeyColor: '#22C55E',
+      solidBlackKeyColor: '#3B82F6',
+    });
+    scene = useStudioStore.getState().project!.scene;
+    expect(resolvePressedKeyColor(scene.piano, 'left', '#EF4444', scene.notes, false)).toBe('#22C55E');
+    expect(resolvePressedKeyColor(scene.piano, 'right', '#EF4444', scene.notes, true)).toBe('#3B82F6');
+
+    // 3. Switching to Left/Right Hand mode syncs Left & Right pressed key colors independently
+    useStudioStore.getState().updateNotes({
+      colorMode: 'hand',
+      leftHandColor: '#06B6D4',
+      rightHandColor: '#EC4899',
+    });
+    scene = useStudioStore.getState().project!.scene;
+    expect(scene.piano.leftHandAccentGlowColor).toBe('#06B6D4');
+    expect(scene.piano.accentGlowColor).toBe('#EC4899');
+
+    // 4. Manually overriding Left Hand in Piano locks only Left Hand while Right Hand keeps syncing
+    useStudioStore.getState().updatePiano({ leftHandAccentGlowColor: '#FACC15' });
+    useStudioStore.getState().updateNotes({
+      leftHandColor: '#111827',
+      rightHandColor: '#F97316',
+    });
+    scene = useStudioStore.getState().project!.scene;
+    expect(scene.piano.customLeftHandPressedColor).toBe(true);
+    expect(scene.piano.customRightHandPressedColor).toBe(false);
+    expect(scene.piano.leftHandAccentGlowColor).toBe('#FACC15');
+    expect(scene.piano.accentGlowColor).toBe('#F97316');
+
+    // 5. Resetting custom override re-syncs from Notes immediately
+    useStudioStore.getState().updatePiano({ customLeftHandPressedColor: false });
+    scene = useStudioStore.getState().project!.scene;
+    expect(scene.piano.leftHandAccentGlowColor).toBe('#111827');
   });
 });
 

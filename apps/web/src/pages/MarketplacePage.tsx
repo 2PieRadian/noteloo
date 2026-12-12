@@ -253,6 +253,7 @@ export function MarketplacePage(): React.JSX.Element {
                   const scene = structuredClone(DEFAULT_SCENE_CONFIG);
                   scene.environment.accentColor = accentColor;
                   scene.piano.accentGlowColor = accentColor;
+                  scene.piano.customRightHandPressedColor = true;
                   publishMutation.mutate({
                     name: name.trim(),
                     description: description.trim() || 'Custom Noteloo visualizer preset',

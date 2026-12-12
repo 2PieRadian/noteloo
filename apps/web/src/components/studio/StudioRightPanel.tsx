@@ -214,14 +214,43 @@ export function StudioRightPanel(): React.JSX.Element {
               </div>
               <ColorRow
                 label="Left Hand Pressed Keys"
-                value={scene.piano.leftHandAccentGlowColor ?? '#22D3EE'}
-                onChange={(v) => updatePiano({ leftHandAccentGlowColor: v })}
+                value={scene.piano.leftHandAccentGlowColor ?? '#EF4444'}
+                onChange={(v) =>
+                  updatePiano({
+                    leftHandAccentGlowColor: v,
+                    customLeftHandPressedColor: true,
+                  })
+                }
               />
               <ColorRow
                 label="Right Hand Pressed Keys"
                 value={scene.piano.accentGlowColor}
-                onChange={(v) => updatePiano({ accentGlowColor: v })}
+                onChange={(v) =>
+                  updatePiano({
+                    accentGlowColor: v,
+                    customRightHandPressedColor: true,
+                  })
+                }
               />
+              {(scene.piano.customLeftHandPressedColor ||
+                scene.piano.customRightHandPressedColor) && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[11px] text-[#A1A1AA] hover:text-[#E4E4E7]"
+                    onClick={() =>
+                      updatePiano({
+                        customLeftHandPressedColor: false,
+                        customRightHandPressedColor: false,
+                      })
+                    }
+                  >
+                    Sync Pressed Keys with Notes
+                  </Button>
+                </div>
+              )}
               <SliderRow
                 label="Glow Intensity"
                 value={scene.piano.keyGlowIntensity}
@@ -326,11 +355,60 @@ export function StudioRightPanel(): React.JSX.Element {
                 </div>
 
                 {scene.notes.colorMode === 'solid' && (
-                  <ColorRow
-                    label="Rectangle Color"
-                    value={scene.notes.solidColor ?? '#EF4444'}
-                    onChange={(v) => updateNotes({ solidColor: v })}
-                  />
+                  <>
+                    <div className="flex items-center justify-between">
+                      <Label>Separate White / Black Keys</Label>
+                      <Switch
+                        aria-label="Separate White / Black Keys"
+                        checked={Boolean(scene.notes.solidSplitByKeyType)}
+                        onCheckedChange={(v) =>
+                          updateNotes(
+                            v
+                              ? {
+                                  solidSplitByKeyType: true,
+                                  solidWhiteKeyColor:
+                                    scene.notes.solidWhiteKeyColor ??
+                                    scene.notes.solidColor ??
+                                    '#EF4444',
+                                  solidBlackKeyColor:
+                                    scene.notes.solidBlackKeyColor ??
+                                    scene.notes.solidColor ??
+                                    '#EF4444',
+                                }
+                              : { solidSplitByKeyType: false },
+                          )
+                        }
+                      />
+                    </div>
+                    {scene.notes.solidSplitByKeyType ? (
+                      <>
+                        <ColorRow
+                          label="White Key Color"
+                          value={
+                            scene.notes.solidWhiteKeyColor ??
+                            scene.notes.solidColor ??
+                            '#EF4444'
+                          }
+                          onChange={(v) => updateNotes({ solidWhiteKeyColor: v })}
+                        />
+                        <ColorRow
+                          label="Black Key Color"
+                          value={
+                            scene.notes.solidBlackKeyColor ??
+                            scene.notes.solidColor ??
+                            '#EF4444'
+                          }
+                          onChange={(v) => updateNotes({ solidBlackKeyColor: v })}
+                        />
+                      </>
+                    ) : (
+                      <ColorRow
+                        label="Rectangle Color"
+                        value={scene.notes.solidColor ?? '#EF4444'}
+                        onChange={(v) => updateNotes({ solidColor: v })}
+                      />
+                    )}
+                  </>
                 )}
 
                 {(scene.notes.colorMode === 'hand' ||

@@ -2,6 +2,7 @@ import { EffectsSimulationPool } from '@noteloo/effects-engine';
 import {
   buildMidiIndex,
   getPianoLayoutForCount,
+  isBlackKey,
   PIANO_88_KEYS,
   PIANO_BLACK_KEY_DEPTH,
   PIANO_BLACK_KEY_HEIGHT,
@@ -18,7 +19,9 @@ import {
 import {
   QUALITY_PRESETS,
   resolveKeyBorderRadii,
+  resolveSolidNoteColor,
   type CameraPresetId,
+  type FallingNotesConfig,
   type MidiNote,
   type ParsedMidi,
   type PianoConfig,
@@ -107,13 +110,30 @@ export function compute2DKeyMetrics(keyHeight2D = 1): {
 }
 
 /**
- * Resolves the highlight/glow color for a pressed piano key based on hand assignment.
+ * Resolves the highlight/glow color for a pressed piano key based on hand assignment
+ * and optional synced white/black single-color note overrides.
  */
 export function resolvePressedKeyColor(
-  piano: Pick<PianoConfig, 'accentGlowColor'> & { leftHandAccentGlowColor?: string },
+  piano: Pick<PianoConfig, 'accentGlowColor'> & {
+    leftHandAccentGlowColor?: string;
+    customLeftHandPressedColor?: boolean;
+    customRightHandPressedColor?: boolean;
+  },
   hand: 'left' | 'right',
-  leftFallback = '#22D3EE',
+  leftFallback = '#EF4444',
+  notes?: Pick<
+    FallingNotesConfig,
+    'colorMode' | 'solidColor' | 'solidSplitByKeyType' | 'solidWhiteKeyColor' | 'solidBlackKeyColor'
+  >,
+  isBlack = false,
 ): string {
+  const isManualCustom =
+    hand === 'left'
+      ? Boolean(piano.customLeftHandPressedColor)
+      : Boolean(piano.customRightHandPressedColor);
+  if (!isManualCustom && notes?.colorMode === 'solid' && notes.solidSplitByKeyType) {
+    return resolveSolidNoteColor(notes, isBlack);
+  }
   return hand === 'left'
     ? (piano.leftHandAccentGlowColor ?? leftFallback)
     : piano.accentGlowColor;
@@ -1259,7 +1279,8 @@ export class NotelooSceneRenderer {
   private resolveNoteColor(note: MidiNote, out: THREE.Color): void {
     const { notes: noteCfg } = this.config;
     if (noteCfg.colorMode === 'solid') {
-      out.set(noteCfg.solidColor ?? '#EF4444');
+      const keyIsBlack = PIANO_KEY_BY_MIDI.get(note.midi)?.isBlack ?? isBlackKey(note.midi);
+      out.set(resolveSolidNoteColor(noteCfg, keyIsBlack));
       return;
     }
     if (noteCfg.colorMode === 'hand') {
@@ -1477,7 +1498,7 @@ export class NotelooSceneRenderer {
         if (!keyGeo) continue;
 
         if (noteCfg.colorMode === 'solid') {
-          this.tempColor.set(noteCfg.solidColor ?? '#EF4444');
+          this.tempColor.set(resolveSolidNoteColor(noteCfg, keyGeo.isBlack));
         } else if (noteCfg.colorMode === 'hand') {
           this.tempColor.set(bar.midi < 60 ? noteCfg.leftHandColor : noteCfg.rightHandColor);
         } else if (noteCfg.colorMode === 'aurora') {
@@ -1605,7 +1626,13 @@ export class NotelooSceneRenderer {
         const baseColor = entry2D.isBlack ? pianoCfg.blackKeyColor : pianoCfg.whiteKeyColor;
         if (vel > 0.01 && highlight2D) {
           const hand = this.activeKeyHands[keyIdx] === 1 ? 'left' : 'right';
-          const activeCol = resolvePressedKeyColor(pianoCfg, hand, noteCfg.leftHandColor);
+          const activeCol = resolvePressedKeyColor(
+            pianoCfg,
+            hand,
+            noteCfg.leftHandColor,
+            noteCfg,
+            entry2D.isBlack,
+          );
           entry2D.material.color.set(baseColor).lerp(this.tempColor.set(activeCol), 0.78);
         } else {
           entry2D.material.color.set(baseColor);
@@ -1636,6 +1663,8 @@ export class NotelooSceneRenderer {
             pianoCfg,
             entry.lastHand,
             noteCfg.leftHandColor,
+            noteCfg,
+            entry.isBlack,
           );
           entry.material.emissive.set(activeCol);
           entry.material.emissiveIntensity = entry.currentPress * pianoCfg.keyGlowIntensity;

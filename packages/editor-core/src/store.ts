@@ -3,6 +3,7 @@ import {
   DEFAULT_EXPORT_SETTINGS,
   DEFAULT_SCENE_CONFIG,
   repairMidiTextEncoding,
+  syncScenePressedKeyColors,
   type AudioEngineConfig,
   type CameraConfig,
   type EffectId,
@@ -160,10 +161,11 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
           })),
         }
       : null;
+    const syncedScene = syncScenePressedKeyColors(normalizedScene, normalizedMidi);
     const rawTracks =
       project.timelineTracks.length > 0
         ? project.timelineTracks
-        : buildTimelineTracksForProject(normalizedMidi, normalizedScene, project.duration);
+        : buildTimelineTracksForProject(normalizedMidi, syncedScene, project.duration);
     const timelineTracks = rawTracks.map((tr) => {
       const cleanedTrack = {
         ...tr,
@@ -186,7 +188,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         : cleanedTrack;
     });
     set({
-      project: { ...project, midi: normalizedMidi, scene: normalizedScene, timelineTracks },
+      project: { ...project, midi: normalizedMidi, scene: syncedScene, timelineTracks },
       saveStatus: 'saved',
       lastSavedAt: project.updatedAt,
       isPlaying: false,
@@ -217,7 +219,8 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     set((s) => {
       if (!s.project) return s;
       const duration = Math.max(5, Math.ceil(midi.duration + 2));
-      const timelineTracks = buildTimelineTracksForProject(midi, s.project.scene, duration);
+      const syncedScene = syncScenePressedKeyColors(s.project.scene, midi);
+      const timelineTracks = buildTimelineTracksForProject(midi, syncedScene, duration);
       return {
         saveStatus: 'unsaved',
         playheadSec: 0,
@@ -225,6 +228,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         project: {
           ...s.project,
           midi,
+          scene: syncedScene,
           duration,
           timelineTracks,
           loopEnd: Math.min(duration, Math.max(8, duration)),
@@ -256,15 +260,16 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     set((s) => {
       if (!s.project) return s;
       const hist = pushHistory(s);
+      const nextScene = syncScenePressedKeyColors(structuredClone(scene), s.project.midi);
       const timelineTracks = buildTimelineTracksForProject(
         s.project.midi,
-        scene,
+        nextScene,
         s.project.duration,
       );
       return {
         ...hist,
         saveStatus: 'unsaved',
-        project: { ...s.project, scene: structuredClone(scene), timelineTracks },
+        project: { ...s.project, scene: nextScene, timelineTracks },
       };
     }),
 
@@ -272,15 +277,33 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     set((s) => {
       if (!s.project) return s;
       const hist = pushHistory(s);
+      const nextPiano: PianoConfig = {
+        ...s.project.scene.piano,
+        ...patch,
+        customLeftHandPressedColor:
+          patch.customLeftHandPressedColor ??
+          ('leftHandAccentGlowColor' in patch
+            ? true
+            : Boolean(s.project.scene.piano.customLeftHandPressedColor)),
+        customRightHandPressedColor:
+          patch.customRightHandPressedColor ??
+          ('accentGlowColor' in patch
+            ? true
+            : Boolean(s.project.scene.piano.customRightHandPressedColor)),
+      };
+      const nextScene = syncScenePressedKeyColors(
+        {
+          ...s.project.scene,
+          piano: nextPiano,
+        },
+        s.project.midi,
+      );
       return {
         ...hist,
         saveStatus: 'unsaved',
         project: {
           ...s.project,
-          scene: {
-            ...s.project.scene,
-            piano: { ...s.project.scene.piano, ...patch },
-          },
+          scene: nextScene,
         },
       };
     }),
@@ -289,15 +312,19 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     set((s) => {
       if (!s.project) return s;
       const hist = pushHistory(s);
+      const nextScene = syncScenePressedKeyColors(
+        {
+          ...s.project.scene,
+          notes: { ...s.project.scene.notes, ...patch },
+        },
+        s.project.midi,
+      );
       return {
         ...hist,
         saveStatus: 'unsaved',
         project: {
           ...s.project,
-          scene: {
-            ...s.project.scene,
-            notes: { ...s.project.scene.notes, ...patch },
-          },
+          scene: nextScene,
         },
       };
     }),
@@ -340,15 +367,19 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
     set((s) => {
       if (!s.project) return s;
       const hist = pushHistory(s);
+      const nextScene = syncScenePressedKeyColors(
+        {
+          ...s.project.scene,
+          environment: { ...s.project.scene.environment, ...patch },
+        },
+        s.project.midi,
+      );
       return {
         ...hist,
         saveStatus: 'unsaved',
         project: {
           ...s.project,
-          scene: {
-            ...s.project.scene,
-            environment: { ...s.project.scene.environment, ...patch },
-          },
+          scene: nextScene,
         },
       };
     }),
@@ -488,16 +519,18 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   toggleTrackVisible: (trackIndex) =>
     set((s) => {
       if (!s.project?.midi) return s;
+      const nextMidi = {
+        ...s.project.midi,
+        tracks: s.project.midi.tracks.map((t) =>
+          t.index === trackIndex ? { ...t, visible: !t.visible } : t,
+        ),
+      };
       return {
         saveStatus: 'unsaved',
         project: {
           ...s.project,
-          midi: {
-            ...s.project.midi,
-            tracks: s.project.midi.tracks.map((t) =>
-              t.index === trackIndex ? { ...t, visible: !t.visible } : t,
-            ),
-          },
+          midi: nextMidi,
+          scene: syncScenePressedKeyColors(s.project.scene, nextMidi),
         },
       };
     }),
@@ -505,16 +538,18 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   setTrackColor: (trackIndex, color) =>
     set((s) => {
       if (!s.project?.midi) return s;
+      const nextMidi = {
+        ...s.project.midi,
+        tracks: s.project.midi.tracks.map((t) =>
+          t.index === trackIndex ? { ...t, color } : t,
+        ),
+      };
       return {
         saveStatus: 'unsaved',
         project: {
           ...s.project,
-          midi: {
-            ...s.project.midi,
-            tracks: s.project.midi.tracks.map((t) =>
-              t.index === trackIndex ? { ...t, color } : t,
-            ),
-          },
+          midi: nextMidi,
+          scene: syncScenePressedKeyColors(s.project.scene, nextMidi),
         },
       };
     }),
@@ -522,25 +557,27 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   setTrackHand: (trackIndex, hand) =>
     set((s) => {
       if (!s.project?.midi) return s;
+      const nextMidi = {
+        ...s.project.midi,
+        tracks: s.project.midi.tracks.map((t) =>
+          t.index === trackIndex
+            ? {
+                ...t,
+                hand,
+                notes: t.notes.map((n) => ({
+                  ...n,
+                  hand: hand === 'both' ? (n.midi < 60 ? 'left' : 'right') : hand,
+                })),
+              }
+            : t,
+        ),
+      };
       return {
         saveStatus: 'unsaved',
         project: {
           ...s.project,
-          midi: {
-            ...s.project.midi,
-            tracks: s.project.midi.tracks.map((t) =>
-              t.index === trackIndex
-                ? {
-                    ...t,
-                    hand,
-                    notes: t.notes.map((n) => ({
-                      ...n,
-                      hand: hand === 'both' ? (n.midi < 60 ? 'left' : 'right') : hand,
-                    })),
-                  }
-                : t,
-            ),
-          },
+          midi: nextMidi,
+          scene: syncScenePressedKeyColors(s.project.scene, nextMidi),
         },
       };
     }),

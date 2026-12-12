@@ -97,7 +97,9 @@ export const PianoConfigSchema = z.object({
   whiteKeyColor: z.string(),
   blackKeyColor: z.string(),
   accentGlowColor: z.string(),
-  leftHandAccentGlowColor: z.string().default('#22D3EE'),
+  leftHandAccentGlowColor: z.string().default('#EF4444'),
+  customLeftHandPressedColor: z.boolean().default(false),
+  customRightHandPressedColor: z.boolean().default(false),
   keyPressGlow: z.boolean().default(false),
   keyPressGlow2D: z.boolean().default(true),
   keyGlowIntensity: z.number().min(0).max(3),
@@ -129,6 +131,9 @@ export const FallingNotesConfigSchema = z.object({
   leftHandColor: z.string(),
   rightHandColor: z.string(),
   solidColor: z.string().default('#EF4444'),
+  solidSplitByKeyType: z.boolean().default(false),
+  solidWhiteKeyColor: z.string().optional(),
+  solidBlackKeyColor: z.string().optional(),
   colorMode: z.enum(['track', 'hand', 'pitch-gradient', 'aurora', 'solid']),
   backgroundMode: z.enum(['note', 'custom']).default('note'),
   backgroundColor: z.string().default('#121216'),
@@ -152,6 +157,94 @@ export function resolveKeyBorderRadii(
   return {
     white: notes.whiteKeyBorderRadius ?? legacy,
     black: notes.blackKeyBorderRadius ?? legacy,
+  };
+}
+
+/** Resolves the note fill color in `'solid'` mode, supporting optional white/black key coloring. */
+export function resolveSolidNoteColor(
+  notes: Pick<
+    FallingNotesConfig,
+    'solidColor' | 'solidSplitByKeyType' | 'solidWhiteKeyColor' | 'solidBlackKeyColor'
+  >,
+  isBlack: boolean,
+): string {
+  const base = notes.solidColor ?? '#EF4444';
+  if (!notes.solidSplitByKeyType) {
+    return base;
+  }
+  return isBlack ? (notes.solidBlackKeyColor ?? base) : (notes.solidWhiteKeyColor ?? base);
+}
+
+/** Computes the automatic left/right pressed-key glow colors derived from the active Notes configuration. */
+export function resolveSyncedPressedKeyColors(
+  notes: Pick<
+    FallingNotesConfig,
+    | 'colorMode'
+    | 'solidColor'
+    | 'solidSplitByKeyType'
+    | 'solidWhiteKeyColor'
+    | 'solidBlackKeyColor'
+    | 'leftHandColor'
+    | 'rightHandColor'
+  >,
+  environment?: Pick<EnvironmentConfig, 'accentColor' | 'secondaryAccentColor'>,
+  midi?: Pick<ParsedMidi, 'tracks'> | null,
+): { left: string; right: string } {
+  if (notes.colorMode === 'solid') {
+    const col = resolveSolidNoteColor(notes, false);
+    return { left: col, right: col };
+  }
+  if (notes.colorMode === 'hand' || notes.colorMode === 'pitch-gradient') {
+    return {
+      left: notes.leftHandColor,
+      right: notes.rightHandColor,
+    };
+  }
+  if (notes.colorMode === 'aurora' && environment) {
+    return {
+      left: environment.secondaryAccentColor,
+      right: environment.accentColor,
+    };
+  }
+  if (notes.colorMode === 'track' && midi && midi.tracks.length > 0) {
+    const visibleTracks = midi.tracks.filter((t) => t.visible);
+    const pool = visibleTracks.length > 0 ? visibleTracks : midi.tracks;
+    const leftTrack = pool.find((t) => t.hand === 'left') ?? pool[0];
+    const rightTrack = pool.find((t) => t.hand === 'right') ?? pool[1] ?? pool[0];
+    return {
+      left: leftTrack?.color ?? notes.leftHandColor,
+      right: rightTrack?.color ?? notes.rightHandColor,
+    };
+  }
+  return {
+    left: notes.leftHandColor,
+    right: notes.rightHandColor,
+  };
+}
+
+/** Returns a scene copy with un-customized Piano pressed-key colors synced from Notes. */
+export function syncScenePressedKeyColors(
+  scene: StudioSceneConfig,
+  midi?: Pick<ParsedMidi, 'tracks'> | null,
+): StudioSceneConfig {
+  const synced = resolveSyncedPressedKeyColors(scene.notes, scene.environment, midi);
+  const customLeft = Boolean(scene.piano.customLeftHandPressedColor);
+  const customRight = Boolean(scene.piano.customRightHandPressedColor);
+  const nextLeft = customLeft ? scene.piano.leftHandAccentGlowColor : synced.left;
+  const nextRight = customRight ? scene.piano.accentGlowColor : synced.right;
+  if (
+    nextLeft === scene.piano.leftHandAccentGlowColor &&
+    nextRight === scene.piano.accentGlowColor
+  ) {
+    return scene;
+  }
+  return {
+    ...scene,
+    piano: {
+      ...scene.piano,
+      leftHandAccentGlowColor: nextLeft,
+      accentGlowColor: nextRight,
+    },
   };
 }
 
