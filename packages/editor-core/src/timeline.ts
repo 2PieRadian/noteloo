@@ -108,6 +108,16 @@ export function evaluateKeyframesAtTime(
           next.piano.keyHeight2D = Math.min(2.5, Math.max(0.4, resolved));
         }
         break;
+      case 'environment.background2DOpacity':
+        if (typeof resolved === 'number') {
+          next.environment.background2DOpacity = Math.min(1, Math.max(0, resolved));
+        }
+        break;
+      case 'environment.background2DImageOpacity':
+        if (typeof resolved === 'number') {
+          next.environment.background2DImageOpacity = Math.min(1, Math.max(0, resolved));
+        }
+        break;
       default:
         break;
     }

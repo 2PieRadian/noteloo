@@ -21,6 +21,7 @@ import {
   Slider,
   Switch,
 } from '@noteloo/ui';
+import { Background2DControls } from './Background2DControls.js';
 
 function SliderRow({
   label,
@@ -82,6 +83,7 @@ function ColorRow({
 export function StudioRightPanel(): React.JSX.Element {
   const project = useStudioStore((s) => s.project);
   const selection = useStudioStore((s) => s.selection);
+  const viewportSize = useStudioStore((s) => s.viewportSize);
   const setSelection = useStudioStore((s) => s.setSelection);
   const updatePiano = useStudioStore((s) => s.updatePiano);
   const updateNotes = useStudioStore((s) => s.updateNotes);
@@ -875,9 +877,28 @@ export function StudioRightPanel(): React.JSX.Element {
                   Environment Properties
                 </h3>
                 <p className="text-[11px] text-[#A1A1AA]">
-                  Stage colors, starfield density, and reflective floor.
+                  Stage colors, 2D falling-notes background, starfield, and floor.
                 </p>
               </div>
+              {scene.camera.projection === '2d' && (
+                <div className="space-y-3 rounded-lg border border-[#292933] bg-[#09090B]/70 p-3">
+                  <Label className="text-[11px] uppercase tracking-wider text-[#22D3EE]">
+                    2D Falling Notes Background
+                  </Label>
+                  <Background2DControls
+                    backgroundColor={scene.environment.background2DColor ?? '#000000'}
+                    backgroundOpacity={scene.environment.background2DOpacity ?? 1}
+                    imageUrl={scene.environment.background2DImageUrl ?? null}
+                    imageOpacity={scene.environment.background2DImageOpacity ?? 1}
+                    imageFit={scene.environment.background2DImageFit ?? 'cover'}
+                    viewportWidth={viewportSize.width}
+                    viewportHeight={viewportSize.height}
+                    keyHeight2D={scene.piano.keyHeight2D ?? 1}
+                    exportAspectRatio={project.exportSettings.aspectRatio}
+                    onChange={updateEnvironment}
+                  />
+                </div>
+              )}
               <ColorRow
                 label="Background Base"
                 value={scene.environment.backgroundColor}
@@ -924,6 +945,25 @@ export function StudioRightPanel(): React.JSX.Element {
                 step={0.05}
                 onChange={(v) => updateEnvironment({ floorOpacity: v })}
               />
+              {scene.camera.projection !== '2d' && (
+                <div className="space-y-3 border-t border-[#292933] pt-3">
+                  <Label className="text-[11px] uppercase tracking-wider text-[#A1A1AA]">
+                    2D Falling Notes Background
+                  </Label>
+                  <Background2DControls
+                    backgroundColor={scene.environment.background2DColor ?? '#000000'}
+                    backgroundOpacity={scene.environment.background2DOpacity ?? 1}
+                    imageUrl={scene.environment.background2DImageUrl ?? null}
+                    imageOpacity={scene.environment.background2DImageOpacity ?? 1}
+                    imageFit={scene.environment.background2DImageFit ?? 'cover'}
+                    viewportWidth={viewportSize.width}
+                    viewportHeight={viewportSize.height}
+                    keyHeight2D={scene.piano.keyHeight2D ?? 1}
+                    exportAspectRatio={project.exportSettings.aspectRatio}
+                    onChange={updateEnvironment}
+                  />
+                </div>
+              )}
             </>
           )}
 

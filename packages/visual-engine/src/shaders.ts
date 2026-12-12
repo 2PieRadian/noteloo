@@ -348,3 +348,62 @@ export const NOTE_RECT_FRAGMENT = /* glsl */ `
     #include <colorspace_fragment>
   }
 `;
+
+export const BG_2D_VERTEX = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+export const BG_2D_FRAGMENT = /* glsl */ `
+  uniform vec3 uBgColor;
+  uniform float uBgOpacity;
+  uniform float uHasImage;
+  uniform sampler2D uImageTex;
+  uniform float uImageOpacity;
+  uniform float uPlaneAspect;
+  uniform float uTexAspect;
+  uniform float uFitMode; // 0=cover, 1=contain, 2=stretch
+
+  varying vec2 vUv;
+
+  void main() {
+    vec2 centered = vUv - 0.5;
+    vec2 sampleUv = vUv;
+    float safePlane = max(0.001, uPlaneAspect);
+    float safeTex = max(0.001, uTexAspect);
+
+    if (uFitMode < 0.5) {
+      if (safePlane > safeTex) {
+        centered.y *= safeTex / safePlane;
+      } else {
+        centered.x *= safePlane / safeTex;
+      }
+      sampleUv = centered + 0.5;
+    } else if (uFitMode < 1.5) {
+      if (safePlane > safeTex) {
+        centered.x *= safePlane / safeTex;
+      } else {
+        centered.y *= safeTex / safePlane;
+      }
+      sampleUv = centered + 0.5;
+    }
+
+    float inBounds =
+      step(0.0, sampleUv.x) * step(sampleUv.x, 1.0) *
+      step(0.0, sampleUv.y) * step(sampleUv.y, 1.0);
+
+    vec3 col = uBgColor;
+    if (uHasImage > 0.5 && inBounds > 0.5) {
+      vec4 texel = texture2D(uImageTex, clamp(sampleUv, 0.0, 1.0));
+      float imgAlpha = clamp(uImageOpacity, 0.0, 1.0) * texel.a;
+      col = mix(col, texel.rgb, imgAlpha);
+    }
+
+    col *= clamp(uBgOpacity, 0.0, 1.0);
+    gl_FragColor = vec4(col, 1.0);
+    #include <colorspace_fragment>
+  }
+`;

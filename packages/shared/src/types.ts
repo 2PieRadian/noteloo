@@ -303,6 +303,9 @@ export const LightingConfigSchema = z.object({
 });
 export type LightingConfig = z.infer<typeof LightingConfigSchema>;
 
+export const BackgroundImageFitSchema = z.enum(['cover', 'contain', 'stretch']);
+export type BackgroundImageFit = z.infer<typeof BackgroundImageFitSchema>;
+
 export const EnvironmentConfigSchema = z.object({
   type: EnvironmentTypeSchema,
   backgroundColor: z.string(),
@@ -313,6 +316,11 @@ export const EnvironmentConfigSchema = z.object({
   floorOpacity: z.number().min(0).max(1),
   starDensity: z.number().min(0).max(2),
   auroraSpeed: z.number().min(0.1).max(3),
+  background2DColor: z.string().default('#000000'),
+  background2DOpacity: z.number().min(0).max(1).default(1),
+  background2DImageUrl: z.string().nullable().default(null),
+  background2DImageOpacity: z.number().min(0).max(1).default(1),
+  background2DImageFit: BackgroundImageFitSchema.default('cover'),
 });
 export type EnvironmentConfig = z.infer<typeof EnvironmentConfigSchema>;
 

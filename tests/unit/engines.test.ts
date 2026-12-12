@@ -5,6 +5,7 @@ import {
   AudioEngineConfigSchema,
   DEFAULT_SCENE_CONFIG,
   DEMO_MIDI_CATALOG,
+  EnvironmentConfigSchema,
   FallingNotesConfigSchema,
   PianoConfigSchema,
   buildDemoMidiBytes,
@@ -33,6 +34,8 @@ import {
 } from '@noteloo/midi-engine';
 import { EffectsSimulationPool, createEffectInstance } from '@noteloo/effects-engine';
 import {
+  BG_2D_FRAGMENT,
+  BG_2D_VERTEX,
   BLACK_KEY_REST_TOP_Y,
   NOTE_3D_BACK_RAIL_FRONT_Z,
   NOTE_3D_BLACK_INSIDE_FLOOR_Y,
@@ -48,11 +51,17 @@ import {
   PIANO_KEY_FINISH_PRESETS,
   WHITE_KEY_REST_TOP_Y,
   buildNextSameKeyMap,
+  compute2DBackgroundMetrics,
+  compute2DBlackWindowDimensions,
   compute2DKeyMetrics,
   computeConsecutiveNoteGap,
+  computeDefault2DCropRect,
   computeKeyPressAngle,
   createRoundedNoteGeometry,
   isNoteMaterialOpaque,
+  moveCropRect,
+  resizeCropRect,
+  resolve2DBackgroundFitCode,
   resolve3DNotePlacement,
   resolve3DNoteZ,
   resolveNoteInstanceOpacity,
@@ -1351,6 +1360,166 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(resolvePressedKeyColor(keyTypePiano, 'right', '#EF4444', undefined, true)).toBe('#8B5CF6');
     expect(resolvePressedKeyOpacity(keyTypePiano, 'left', false)).toBe(0.85);
     expect(resolvePressedKeyOpacity(keyTypePiano, 'right', true)).toBe(0.55);
+  });
+
+  it('supports customizable 2D falling-notes background color, image, fit, and opacity options', () => {
+    expect(DEFAULT_SCENE_CONFIG.environment.background2DColor).toBe('#000000');
+    expect(DEFAULT_SCENE_CONFIG.environment.background2DOpacity).toBe(1);
+    expect(DEFAULT_SCENE_CONFIG.environment.background2DImageUrl).toBeNull();
+    expect(DEFAULT_SCENE_CONFIG.environment.background2DImageOpacity).toBe(1);
+    expect(DEFAULT_SCENE_CONFIG.environment.background2DImageFit).toBe('cover');
+
+    const legacyEnv = EnvironmentConfigSchema.parse({
+      type: 'aurora',
+      backgroundColor: '#09090B',
+      accentColor: '#8B5CF6',
+      secondaryAccentColor: '#22D3EE',
+      customImageUrl: null,
+      stageFloorReflective: true,
+      floorOpacity: 0.72,
+      starDensity: 1.0,
+      auroraSpeed: 1.0,
+    });
+    expect(legacyEnv.background2DColor).toBe('#000000');
+    expect(legacyEnv.background2DOpacity).toBe(1);
+    expect(legacyEnv.background2DImageUrl).toBeNull();
+    expect(legacyEnv.background2DImageOpacity).toBe(1);
+    expect(legacyEnv.background2DImageFit).toBe('cover');
+
+    expect(() =>
+      EnvironmentConfigSchema.parse({ ...legacyEnv, background2DOpacity: 1.5 }),
+    ).toThrow();
+    expect(() =>
+      EnvironmentConfigSchema.parse({ ...legacyEnv, background2DImageOpacity: -0.2 }),
+    ).toThrow();
+
+    // 2D falling-notes background covers exact area from top of 2D keys to top of ortho viewport (+5.0)
+    const defaultMetrics = compute2DBackgroundMetrics(16 / 9, 1);
+    const defaultKeys = compute2DKeyMetrics(1);
+    expect(defaultMetrics.width).toBeCloseTo(10 * (16 / 9), 4);
+    expect(defaultMetrics.height).toBeCloseTo(5.0 - defaultKeys.topY, 5);
+    expect(defaultMetrics.centerY - defaultMetrics.height * 0.5).toBeCloseTo(defaultKeys.topY, 5);
+    expect(defaultMetrics.centerY + defaultMetrics.height * 0.5).toBeCloseTo(5.0, 5);
+
+    const tallKeysMetrics = compute2DBackgroundMetrics(9 / 16, 2.0);
+    const tallKeys = compute2DKeyMetrics(2.0);
+    expect(tallKeysMetrics.width).toBeCloseTo(10 * (9 / 16), 4);
+    expect(tallKeysMetrics.centerY - tallKeysMetrics.height * 0.5).toBeCloseTo(tallKeys.topY, 5);
+    expect(tallKeysMetrics.centerY + tallKeysMetrics.height * 0.5).toBeCloseTo(5.0, 5);
+
+    expect(resolve2DBackgroundFitCode('cover')).toBe(0);
+    expect(resolve2DBackgroundFitCode('contain')).toBe(1);
+    expect(resolve2DBackgroundFitCode('stretch')).toBe(2);
+    expect(BG_2D_VERTEX).toContain('vUv = uv');
+    expect(BG_2D_FRAGMENT).toContain('uImageOpacity');
+    expect(BG_2D_FRAGMENT).toContain('uBgOpacity');
+
+    // Store normalization, undo/redo, and keyframe interpolation
+    const proj = createBlankLocalProject('u-2d-bg');
+    delete (proj.scene.environment as Partial<typeof proj.scene.environment>).background2DColor;
+    delete (proj.scene.environment as Partial<typeof proj.scene.environment>).background2DOpacity;
+    delete (proj.scene.environment as Partial<typeof proj.scene.environment>).background2DImageOpacity;
+    useStudioStore.getState().loadProject(proj);
+    expect(useStudioStore.getState().project?.scene.environment.background2DColor).toBe('#000000');
+    expect(useStudioStore.getState().project?.scene.environment.background2DOpacity).toBe(1);
+    expect(useStudioStore.getState().project?.scene.environment.background2DImageOpacity).toBe(1);
+
+    useStudioStore.getState().updateEnvironment({
+      background2DColor: '#1E1B4B',
+      background2DOpacity: 0.75,
+      background2DImageUrl: 'data:image/png;base64,AAA',
+      background2DImageOpacity: 0.45,
+      background2DImageFit: 'contain',
+    });
+    const updatedEnv = useStudioStore.getState().project!.scene.environment;
+    expect(updatedEnv.background2DColor).toBe('#1E1B4B');
+    expect(updatedEnv.background2DOpacity).toBe(0.75);
+    expect(updatedEnv.background2DImageUrl).toBe('data:image/png;base64,AAA');
+    expect(updatedEnv.background2DImageOpacity).toBe(0.45);
+    expect(updatedEnv.background2DImageFit).toBe('contain');
+
+    useStudioStore.getState().undo();
+    expect(useStudioStore.getState().project?.scene.environment.background2DImageUrl).toBeNull();
+    useStudioStore.getState().redo();
+    expect(useStudioStore.getState().project?.scene.environment.background2DImageOpacity).toBe(0.45);
+
+    const kfBg = evaluateKeyframesAtTime(
+      DEFAULT_SCENE_CONFIG,
+      [
+        { id: 'bg1', time: 0, property: 'environment.background2DOpacity', value: 0.2, easing: 'linear' },
+        { id: 'bg2', time: 4, property: 'environment.background2DOpacity', value: 1.0, easing: 'linear' },
+        { id: 'im1', time: 0, property: 'environment.background2DImageOpacity', value: 0.0, easing: 'linear' },
+        { id: 'im2', time: 4, property: 'environment.background2DImageOpacity', value: 0.8, easing: 'linear' },
+      ],
+      2,
+    );
+    expect(kfBg.environment.background2DOpacity).toBeCloseTo(0.6, 5);
+    expect(kfBg.environment.background2DImageOpacity).toBeCloseTo(0.4, 5);
+  });
+
+  it('computes dynamic 2D black-window crop dimensions and clamps drag/resize crop boxes', () => {
+    // 1. Dynamic black-window pixel dimensions adapt to both viewport size and keyHeight2D
+    const winDefault = compute2DBlackWindowDimensions(1000, 600, 1.0);
+    // At keyHeight2D = 1.0, keys take 1.7/10 = 17%, so black window takes 83% -> 498px
+    expect(winDefault.widthPx).toBe(1000);
+    expect(winDefault.heightPx).toBe(498);
+    expect(winDefault.aspect).toBeCloseTo(1000 / 498, 4);
+
+    const winTallKeys = compute2DBlackWindowDimensions(1000, 600, 2.0);
+    // At keyHeight2D = 2.0, keys take 3.4/10 = 34%, so black window takes 66% -> 396px
+    expect(winTallKeys.widthPx).toBe(1000);
+    expect(winTallKeys.heightPx).toBe(396);
+    expect(winTallKeys.aspect).toBeCloseTo(1000 / 396, 4);
+    expect(winTallKeys.aspect).toBeGreaterThan(winDefault.aspect);
+
+    const winShortKeys = compute2DBlackWindowDimensions(1080, 1920, 0.5);
+    // At keyHeight2D = 0.5, keys take 0.85/10 = 8.5%, so black window takes 91.5% -> 1757px
+    expect(winShortKeys.widthPx).toBe(1080);
+    expect(winShortKeys.heightPx).toBe(Math.round(1920 * 0.915));
+    expect(winShortKeys.aspect).toBeCloseTo(1080 / (1920 * 0.915), 4);
+
+    // 2. Default crop rect matches exact aspect of the dynamic black window
+    const tallImgCrop = computeDefault2DCropRect(1200, 1800, winDefault.aspect);
+    expect(tallImgCrop.width).toBe(1200);
+    expect(tallImgCrop.width / tallImgCrop.height).toBeCloseTo(winDefault.aspect, 5);
+    expect(tallImgCrop.x).toBe(0);
+    expect(tallImgCrop.y).toBeCloseTo((1800 - tallImgCrop.height) * 0.5, 5);
+
+    const ultraWideCrop = computeDefault2DCropRect(3000, 900, winDefault.aspect);
+    expect(ultraWideCrop.height).toBe(900);
+    expect(ultraWideCrop.width / ultraWideCrop.height).toBeCloseTo(winDefault.aspect, 5);
+    expect(ultraWideCrop.y).toBe(0);
+    expect(ultraWideCrop.x).toBeCloseTo((3000 - ultraWideCrop.width) * 0.5, 5);
+
+    // 3. Moving crop box clamps within source image bounds
+    const movedUp = moveCropRect(tallImgCrop, -50, -5000, 1200, 1800);
+    expect(movedUp.x).toBe(0);
+    expect(movedUp.y).toBe(0);
+    const movedDown = moveCropRect(tallImgCrop, 50, 5000, 1200, 1800);
+    expect(movedDown.y + movedDown.height).toBeCloseTo(1800, 5);
+
+    // 4. Resizing with locked black-window aspect maintains exact aspect and bounds
+    const shrunk = resizeCropRect(
+      tallImgCrop,
+      'se',
+      -400,
+      -200,
+      1200,
+      1800,
+      winDefault.aspect,
+    );
+    expect(shrunk.width).toBeLessThan(tallImgCrop.width);
+    expect(shrunk.width / shrunk.height).toBeCloseTo(winDefault.aspect, 4);
+    expect(shrunk.x + shrunk.width).toBeLessThanOrEqual(1200);
+    expect(shrunk.y + shrunk.height).toBeLessThanOrEqual(1800);
+
+    const edgeResized = resizeCropRect(shrunk, 'e', 200, 0, 1200, 1800, winDefault.aspect);
+    expect(edgeResized.width / edgeResized.height).toBeCloseTo(winDefault.aspect, 4);
+
+    // 5. Freeform resize works independently when aspect lock is off
+    const freeform = resizeCropRect(shrunk, 'se', 100, 10, 1200, 1800, null);
+    expect(freeform.width).toBeCloseTo(shrunk.width + 100, 5);
+    expect(freeform.height).toBeCloseTo(shrunk.height + 10, 5);
   });
 });
 

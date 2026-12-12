@@ -10,6 +10,7 @@ import {
 } from '@noteloo/midi-engine';
 import {
   DEFAULT_SCENE_CONFIG,
+  type BackgroundImageFit,
   type MidiControlEvent,
   type MidiNote,
   type ParsedMidi,
@@ -19,6 +20,9 @@ import { NotelooSceneRenderer } from '@noteloo/visual-engine';
 import {
   Badge,
   Button,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   Select,
   SelectContent,
   SelectItem,
@@ -27,7 +31,8 @@ import {
   Slider,
   Switch,
 } from '@noteloo/ui';
-import { AlertTriangle, Circle, Piano, Radio, Square, Usb } from 'lucide-react';
+import { AlertTriangle, Circle, Image as ImageIcon, Piano, Radio, Square, Usb } from 'lucide-react';
+import { Background2DControls, type Background2DPatch } from '../components/studio/Background2DControls.js';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
 import { notifyToast } from '../lib/toast.js';
@@ -79,6 +84,18 @@ export function LivePage(): React.JSX.Element {
   const [pianoModel, setPianoModel] = useState<PianoModelType>('concert-grand');
   const [liveViewMode, setLiveViewMode] = useState<'3d' | '2d-88' | '2d-61'>('3d');
   const [keyHeight2D, setKeyHeight2D] = useState(1);
+  const [bg2DColor, setBg2DColor] = useState(DEFAULT_SCENE_CONFIG.environment.background2DColor);
+  const [bg2DOpacity, setBg2DOpacity] = useState(DEFAULT_SCENE_CONFIG.environment.background2DOpacity);
+  const [bg2DImageUrl, setBg2DImageUrl] = useState<string | null>(
+    DEFAULT_SCENE_CONFIG.environment.background2DImageUrl,
+  );
+  const [bg2DImageOpacity, setBg2DImageOpacity] = useState(
+    DEFAULT_SCENE_CONFIG.environment.background2DImageOpacity,
+  );
+  const [bg2DImageFit, setBg2DImageFit] = useState<BackgroundImageFit>(
+    DEFAULT_SCENE_CONFIG.environment.background2DImageFit,
+  );
+  const [liveViewportSize, setLiveViewportSize] = useState({ width: 1280, height: 720 });
   const [highlightKeys3D, setHighlightKeys3D] = useState(false);
   const [highlightKeys2D, setHighlightKeys2D] = useState(true);
   const [noteRelease, setNoteRelease] = useState(DEFAULT_SCENE_CONFIG.audio.noteRelease);
@@ -169,6 +186,14 @@ export function LivePage(): React.JSX.Element {
     }
   };
 
+  const handleBg2DChange = (patch: Background2DPatch) => {
+    if (patch.background2DColor !== undefined) setBg2DColor(patch.background2DColor);
+    if (patch.background2DOpacity !== undefined) setBg2DOpacity(patch.background2DOpacity);
+    if (patch.background2DImageUrl !== undefined) setBg2DImageUrl(patch.background2DImageUrl);
+    if (patch.background2DImageOpacity !== undefined) setBg2DImageOpacity(patch.background2DImageOpacity);
+    if (patch.background2DImageFit !== undefined) setBg2DImageFit(patch.background2DImageFit);
+  };
+
   // Mount live visualizer (upward-rising notes from keys to top)
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -182,13 +207,24 @@ export function LivePage(): React.JSX.Element {
     sceneCfg.piano.keyHeight2D = keyHeight2D;
     sceneCfg.piano.keyPressGlow = highlightKeys3D;
     sceneCfg.piano.keyPressGlow2D = highlightKeys2D;
+    sceneCfg.environment.background2DColor = bg2DColor;
+    sceneCfg.environment.background2DOpacity = bg2DOpacity;
+    sceneCfg.environment.background2DImageUrl = bg2DImageUrl;
+    sceneCfg.environment.background2DImageOpacity = bg2DImageOpacity;
+    sceneCfg.environment.background2DImageFit = bg2DImageFit;
     const renderer = new NotelooSceneRenderer(canvas, sceneCfg, { interactive: true });
     renderer.setLiveNoteMode(true);
     rendererRef.current = renderer;
 
     const resizeObs = new ResizeObserver((entries) => {
       const r = entries[0]?.contentRect;
-      if (r) renderer.resize(r.width, r.height);
+      if (r) {
+        renderer.resize(r.width, r.height);
+        setLiveViewportSize({
+          width: Math.max(1, Math.round(r.width)),
+          height: Math.max(1, Math.round(r.height)),
+        });
+      }
     });
     resizeObs.observe(container);
 
@@ -220,8 +256,24 @@ export function LivePage(): React.JSX.Element {
     sceneCfg.piano.keyHeight2D = keyHeight2D;
     sceneCfg.piano.keyPressGlow = highlightKeys3D;
     sceneCfg.piano.keyPressGlow2D = highlightKeys2D;
+    sceneCfg.environment.background2DColor = bg2DColor;
+    sceneCfg.environment.background2DOpacity = bg2DOpacity;
+    sceneCfg.environment.background2DImageUrl = bg2DImageUrl;
+    sceneCfg.environment.background2DImageOpacity = bg2DImageOpacity;
+    sceneCfg.environment.background2DImageFit = bg2DImageFit;
     renderer.applySceneConfig(sceneCfg);
-  }, [pianoModel, liveViewMode, keyHeight2D, highlightKeys3D, highlightKeys2D]);
+  }, [
+    pianoModel,
+    liveViewMode,
+    keyHeight2D,
+    highlightKeys3D,
+    highlightKeys2D,
+    bg2DColor,
+    bg2DOpacity,
+    bg2DImageUrl,
+    bg2DImageOpacity,
+    bg2DImageFit,
+  ]);
 
   useEffect(() => {
     audioEngine.applyConfig(liveAudioConfig);
@@ -456,21 +508,58 @@ export function LivePage(): React.JSX.Element {
               </SelectContent>
             </Select>
           ) : (
-            <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1">
-              <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Key Height</span>
-              <Slider
-                aria-label="2D Key Height"
-                className="w-24"
-                value={[keyHeight2D]}
-                min={0.4}
-                max={2.5}
-                step={0.05}
-                onValueChange={([v]) => v !== undefined && setKeyHeight2D(v)}
-              />
-              <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
-                {keyHeight2D.toFixed(2)}x
-              </span>
-            </div>
+            <>
+              <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1">
+                <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Key Height</span>
+                <Slider
+                  aria-label="2D Key Height"
+                  className="w-24"
+                  value={[keyHeight2D]}
+                  min={0.4}
+                  max={2.5}
+                  step={0.05}
+                  onValueChange={([v]) => v !== undefined && setKeyHeight2D(v)}
+                />
+                <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
+                  {keyHeight2D.toFixed(2)}x
+                </span>
+              </div>
+
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 gap-1.5 px-2.5 text-xs"
+                    aria-label="2D Background Settings"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 text-[#22D3EE]" />
+                    2D BG
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-72 p-3.5 noteloo-interactive">
+                  <div className="mb-2.5">
+                    <p className="font-display text-xs font-semibold text-[#E4E4E7]">
+                      2D Stage Background
+                    </p>
+                    <p className="text-[11px] text-[#A1A1AA]">
+                      Customize the backdrop color, image, and opacity.
+                    </p>
+                  </div>
+                  <Background2DControls
+                    backgroundColor={bg2DColor}
+                    backgroundOpacity={bg2DOpacity}
+                    imageUrl={bg2DImageUrl}
+                    imageOpacity={bg2DImageOpacity}
+                    imageFit={bg2DImageFit}
+                    viewportWidth={liveViewportSize.width}
+                    viewportHeight={liveViewportSize.height}
+                    keyHeight2D={keyHeight2D}
+                    onChange={handleBg2DChange}
+                  />
+                </PopoverContent>
+              </Popover>
+            </>
           )}
 
           <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1.5">

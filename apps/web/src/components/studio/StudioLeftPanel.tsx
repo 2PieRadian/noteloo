@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   BUILTIN_PRESETS,
@@ -43,14 +43,18 @@ import {
 import { createApiClient } from '../../lib/apiClient.js';
 import { useNotelooAuth } from '../../lib/authProvider.js';
 import { notifyToast } from '../../lib/toast.js';
+import { rememberCropped2DImageSource } from './Background2DControls.js';
+import { ImageCropModal } from './ImageCropModal.js';
 
 export function StudioLeftPanel(): React.JSX.Element {
   const midiInputRef = useRef<HTMLInputElement>(null);
   const bgImgInputRef = useRef<HTMLInputElement>(null);
+  const [crop2DSrc, setCrop2DSrc] = useState<string | null>(null);
   const { getToken } = useNotelooAuth();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
 
   const project = useStudioStore((s) => s.project);
+  const viewportSize = useStudioStore((s) => s.viewportSize);
   const setMidi = useStudioStore((s) => s.setMidi);
   const setSelection = useStudioStore((s) => s.setSelection);
   const updatePiano = useStudioStore((s) => s.updatePiano);
@@ -103,8 +107,12 @@ export function StudioLeftPanel(): React.JSX.Element {
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        updateEnvironment({ type: 'custom-image', customImageUrl: reader.result });
-        setSelection({ kind: 'environment' });
+        if (project.scene.camera.projection === '2d') {
+          setCrop2DSrc(reader.result);
+        } else {
+          updateEnvironment({ type: 'custom-image', customImageUrl: reader.result });
+          setSelection({ kind: 'environment' });
+        }
       }
     };
     reader.readAsDataURL(file);
@@ -341,21 +349,32 @@ export function StudioLeftPanel(): React.JSX.Element {
             </div>
 
             {project.scene.camera.projection === '2d' && (
-              <div className="space-y-1.5 rounded-lg border border-[#292933] bg-[#09090B] p-2.5">
-                <div className="flex items-center justify-between">
-                  <Label>2D Key Height</Label>
-                  <span className="font-mono text-[11px] text-[#A1A1AA]">
-                    {(project.scene.piano.keyHeight2D ?? 1).toFixed(2)}x
-                  </span>
+              <div className="space-y-2.5 rounded-lg border border-[#292933] bg-[#09090B] p-2.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label>2D Key Height</Label>
+                    <span className="font-mono text-[11px] text-[#A1A1AA]">
+                      {(project.scene.piano.keyHeight2D ?? 1).toFixed(2)}x
+                    </span>
+                  </div>
+                  <Slider
+                    aria-label="2D Key Height"
+                    value={[project.scene.piano.keyHeight2D ?? 1]}
+                    min={0.4}
+                    max={2.5}
+                    step={0.05}
+                    onValueChange={([v]) => v !== undefined && updatePiano({ keyHeight2D: v })}
+                  />
                 </div>
-                <Slider
-                  aria-label="2D Key Height"
-                  value={[project.scene.piano.keyHeight2D ?? 1]}
-                  min={0.4}
-                  max={2.5}
-                  step={0.05}
-                  onValueChange={([v]) => v !== undefined && updatePiano({ keyHeight2D: v })}
-                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 w-full gap-1.5 text-[11px]"
+                  onClick={() => setSelection({ kind: 'environment' })}
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-[#22D3EE]" />
+                  Customize 2D Background
+                </Button>
               </div>
             )}
 
@@ -568,6 +587,22 @@ export function StudioLeftPanel(): React.JSX.Element {
           </TabsContent>
         </ScrollArea>
       </Tabs>
+
+      <ImageCropModal
+        open={crop2DSrc !== null}
+        imageSrc={crop2DSrc}
+        viewportWidth={viewportSize.width}
+        viewportHeight={viewportSize.height}
+        keyHeight2D={project.scene.piano.keyHeight2D ?? 1}
+        exportAspectRatio={project.exportSettings.aspectRatio}
+        onCancel={() => setCrop2DSrc(null)}
+        onConfirm={(croppedUrl, originalSrc) => {
+          rememberCropped2DImageSource(croppedUrl, originalSrc);
+          updateEnvironment({ background2DImageUrl: croppedUrl });
+          setSelection({ kind: 'environment' });
+          setCrop2DSrc(null);
+        }}
+      />
     </div>
   );
 }

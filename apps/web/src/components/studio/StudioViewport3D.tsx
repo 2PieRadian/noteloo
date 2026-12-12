@@ -13,6 +13,9 @@ import {
 import {
   Badge,
   Button,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   Select,
   SelectContent,
   SelectItem,
@@ -26,12 +29,14 @@ import {
   Camera,
   Eye,
   EyeOff,
+  Image as ImageIcon,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   RotateCcw,
 } from 'lucide-react';
+import { Background2DControls } from './Background2DControls.js';
 
 export interface StudioViewport3DProps {
   audioEngine: PianoAudioEngine;
@@ -54,11 +59,14 @@ export function StudioViewport3D({
   const isPlaying = useStudioStore((s) => s.isPlaying);
   const metronomeEnabled = useStudioStore((s) => s.metronomeEnabled);
   const quality = useStudioStore((s) => s.quality);
+  const viewportSize = useStudioStore((s) => s.viewportSize);
   const setPlaying = useStudioStore((s) => s.setPlaying);
   const setPlayheadSec = useStudioStore((s) => s.setPlayheadSec);
   const setQuality = useStudioStore((s) => s.setQuality);
+  const setViewportSize = useStudioStore((s) => s.setViewportSize);
   const updateCamera = useStudioStore((s) => s.updateCamera);
   const updatePiano = useStudioStore((s) => s.updatePiano);
+  const updateEnvironment = useStudioStore((s) => s.updateEnvironment);
   const setSelection = useStudioStore((s) => s.setSelection);
 
   const [contextLost, setContextLost] = useState(false);
@@ -171,6 +179,7 @@ export function StudioViewport3D({
       const rect = entries[0]?.contentRect;
       if (rect && renderer) {
         renderer.resize(rect.width, rect.height);
+        setViewportSize(rect.width, rect.height);
       }
     });
     resizeObserver.observe(container);
@@ -459,21 +468,64 @@ export function StudioViewport3D({
           </div>
 
           {project?.scene.camera.projection === '2d' && (
-            <div className="flex items-center gap-2 pl-1.5">
-              <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Key Height</span>
-              <Slider
-                aria-label="2D Key Height"
-                className="w-24"
-                value={[project.scene.piano.keyHeight2D ?? 1]}
-                min={0.4}
-                max={2.5}
-                step={0.05}
-                onValueChange={([v]) => v !== undefined && updatePiano({ keyHeight2D: v })}
-              />
-              <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
-                {(project.scene.piano.keyHeight2D ?? 1).toFixed(2)}x
-              </span>
-            </div>
+            <>
+              <div className="flex items-center gap-2 pl-1.5">
+                <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Key Height</span>
+                <Slider
+                  aria-label="2D Key Height"
+                  className="w-24"
+                  value={[project.scene.piano.keyHeight2D ?? 1]}
+                  min={0.4}
+                  max={2.5}
+                  step={0.05}
+                  onValueChange={([v]) => v !== undefined && updatePiano({ keyHeight2D: v })}
+                />
+                <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
+                  {(project.scene.piano.keyHeight2D ?? 1).toFixed(2)}x
+                </span>
+              </div>
+
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 gap-1.5 border-l border-[#292933] pl-2.5 pr-2 text-[11px]"
+                    aria-label="2D Background Settings"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5 text-[#22D3EE]" />
+                    2D BG
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent
+                  align="start"
+                  container={isFullscreen ? containerRef.current : undefined}
+                  className="w-72 p-3.5 noteloo-interactive"
+                >
+                  <div className="mb-2.5">
+                    <p className="font-display text-xs font-semibold text-[#E4E4E7]">
+                      2D Falling Notes Background
+                    </p>
+                    <p className="text-[11px] text-[#A1A1AA]">
+                      Customize the backdrop color, image, and opacity.
+                    </p>
+                  </div>
+                  <Background2DControls
+                    backgroundColor={project.scene.environment.background2DColor ?? '#000000'}
+                    backgroundOpacity={project.scene.environment.background2DOpacity ?? 1}
+                    imageUrl={project.scene.environment.background2DImageUrl ?? null}
+                    imageOpacity={project.scene.environment.background2DImageOpacity ?? 1}
+                    imageFit={project.scene.environment.background2DImageFit ?? 'cover'}
+                    viewportWidth={viewportSize.width}
+                    viewportHeight={viewportSize.height}
+                    keyHeight2D={project.scene.piano.keyHeight2D ?? 1}
+                    exportAspectRatio={project.exportSettings.aspectRatio}
+                    onChange={updateEnvironment}
+                    portalContainer={isFullscreen ? containerRef.current : undefined}
+                  />
+                </PopoverContent>
+              </Popover>
+            </>
           )}
 
           {project?.scene.camera.projection !== '2d' && (

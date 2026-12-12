@@ -50,6 +50,7 @@ export interface StudioStoreState {
   rightPanelOpen: boolean;
   bottomPanelOpen: boolean;
   timelineZoom: number;
+  viewportSize: { width: number; height: number };
 
   // Undo / Redo
   past: HistorySnapshot[];
@@ -68,6 +69,7 @@ export interface StudioStoreState {
   setSelection: (sel: StudioSelection) => void;
   togglePanel: (panel: 'left' | 'right' | 'bottom') => void;
   setTimelineZoom: (zoom: number) => void;
+  setViewportSize: (width: number, height: number) => void;
 
   // Scene mutations (all push undo snapshot)
   applyFullScene: (scene: StudioSceneConfig) => void;
@@ -134,6 +136,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   rightPanelOpen: true,
   bottomPanelOpen: true,
   timelineZoom: 1,
+  viewportSize: { width: 1280, height: 720 },
   past: [],
   future: [],
 
@@ -151,6 +154,10 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         ...DEFAULT_SCENE_CONFIG.notes,
         ...project.scene.notes,
         trailLength: 0,
+      },
+      environment: {
+        ...DEFAULT_SCENE_CONFIG.environment,
+        ...project.scene.environment,
       },
       audio: {
         ...DEFAULT_SCENE_CONFIG.audio,
@@ -266,11 +273,26 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   setTimelineZoom: (timelineZoom) =>
     set({ timelineZoom: Math.min(4, Math.max(0.4, timelineZoom)) }),
 
+  setViewportSize: (width, height) =>
+    set((s) => {
+      const nextW = Math.max(1, Math.round(width));
+      const nextH = Math.max(1, Math.round(height));
+      if (s.viewportSize.width === nextW && s.viewportSize.height === nextH) {
+        return s;
+      }
+      return { viewportSize: { width: nextW, height: nextH } };
+    }),
+
   applyFullScene: (scene) =>
     set((s) => {
       if (!s.project) return s;
       const hist = pushHistory(s);
-      const nextScene = syncScenePressedKeyColors(structuredClone(scene), s.project.midi);
+      const cloned = structuredClone(scene);
+      cloned.environment = {
+        ...DEFAULT_SCENE_CONFIG.environment,
+        ...cloned.environment,
+      };
+      const nextScene = syncScenePressedKeyColors(cloned, s.project.midi);
       const timelineTracks = buildTimelineTracksForProject(
         s.project.midi,
         nextScene,

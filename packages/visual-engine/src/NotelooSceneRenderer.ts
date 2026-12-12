@@ -20,6 +20,7 @@ import {
   QUALITY_PRESETS,
   resolveKeyBorderRadii,
   resolveSolidNoteColor,
+  type BackgroundImageFit,
   type CameraPresetId,
   type FallingNotesConfig,
   type MidiNote,
@@ -52,6 +53,8 @@ import {
 import {
   AURORA_SKY_FRAGMENT,
   AURORA_SKY_VERTEX,
+  BG_2D_FRAGMENT,
+  BG_2D_VERTEX,
   NOTE_RECT_FRAGMENT,
   NOTE_RECT_VERTEX,
 } from './shaders.js';
@@ -106,6 +109,241 @@ export function compute2DKeyMetrics(keyHeight2D = 1): {
     bottomY: KEY_2D_BOTTOM_Y,
     heightWorld,
     topY: KEY_2D_BOTTOM_Y + heightWorld,
+  };
+}
+
+/**
+ * Computes the world-space rectangle covering the 2D falling-notes area above
+ * the piano keys (`[keyTopY, ORTHO_2D_HALF_H]`) across the full viewport width.
+ */
+export function compute2DBackgroundMetrics(
+  aspect: number,
+  keyHeight2D = 1,
+): { width: number; height: number; centerY: number } {
+  const safeAspect = Math.max(0.1, aspect);
+  const { topY } = compute2DKeyMetrics(keyHeight2D);
+  const width = 2 * ORTHO_2D_HALF_H * safeAspect;
+  const height = Math.max(0.01, ORTHO_2D_HALF_H - topY);
+  const centerY = topY + height * 0.5;
+  return { width, height, centerY };
+}
+
+export function resolve2DBackgroundFitCode(fit?: BackgroundImageFit): number {
+  if (fit === 'contain') return 1;
+  if (fit === 'stretch') return 2;
+  return 0;
+}
+
+export interface BlackWindowDimensions {
+  widthPx: number;
+  heightPx: number;
+  aspect: number;
+  fallingHeightFraction: number;
+}
+
+export interface CropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type CropResizeHandle = 'nw' | 'ne' | 'sw' | 'se' | 'n' | 's' | 'e' | 'w';
+
+/**
+ * Computes the exact pixel dimensions and aspect ratio of the 2D falling-notes
+ * black window above the piano keys for a given viewport size and `keyHeight2D`.
+ */
+export function compute2DBlackWindowDimensions(
+  viewportWidthPx: number,
+  viewportHeightPx: number,
+  keyHeight2D = 1,
+): BlackWindowDimensions {
+  const safeW = Math.max(1, Math.round(viewportWidthPx || 1280));
+  const safeH = Math.max(1, Math.round(viewportHeightPx || 720));
+  const viewportAspect = safeW / safeH;
+  const bg = compute2DBackgroundMetrics(viewportAspect, keyHeight2D);
+  const fallingHeightFraction = bg.height / (2 * ORTHO_2D_HALF_H);
+  const heightPx = Math.max(1, Math.round(safeH * fallingHeightFraction));
+  return {
+    widthPx: safeW,
+    heightPx,
+    aspect: bg.width / bg.height,
+    fallingHeightFraction,
+  };
+}
+
+/**
+ * Computes the largest centered crop rectangle on a source image matching
+ * the exact aspect ratio of the current 2D falling-notes black window.
+ */
+export function computeDefault2DCropRect(
+  imgWidth: number,
+  imgHeight: number,
+  targetAspect: number,
+): CropRect {
+  const safeImgW = Math.max(1, imgWidth);
+  const safeImgH = Math.max(1, imgHeight);
+  const safeAspect = Math.max(0.05, targetAspect);
+  const imgAspect = safeImgW / safeImgH;
+
+  if (imgAspect > safeAspect) {
+    const height = safeImgH;
+    const width = Math.min(safeImgW, height * safeAspect);
+    return {
+      x: (safeImgW - width) * 0.5,
+      y: 0,
+      width,
+      height,
+    };
+  }
+
+  const width = safeImgW;
+  const height = Math.min(safeImgH, width / safeAspect);
+  return {
+    x: 0,
+    y: (safeImgH - height) * 0.5,
+    width,
+    height,
+  };
+}
+
+/**
+ * Moves a crop rectangle by `(dx, dy)` in image-pixel coordinates while keeping
+ * it fully inside `[0, imgWidth] x [0, imgHeight]`.
+ */
+export function moveCropRect(
+  startRect: CropRect,
+  dx: number,
+  dy: number,
+  imgWidth: number,
+  imgHeight: number,
+): CropRect {
+  const maxX = Math.max(0, imgWidth - startRect.width);
+  const maxY = Math.max(0, imgHeight - startRect.height);
+  return {
+    x: Math.min(maxX, Math.max(0, startRect.x + dx)),
+    y: Math.min(maxY, Math.max(0, startRect.y + dy)),
+    width: startRect.width,
+    height: startRect.height,
+  };
+}
+
+/**
+ * Resizes a crop rectangle from any corner/edge handle within image bounds,
+ * optionally preserving `lockedAspect` (width / height).
+ */
+export function resizeCropRect(
+  startRect: CropRect,
+  handle: CropResizeHandle,
+  dx: number,
+  dy: number,
+  imgWidth: number,
+  imgHeight: number,
+  lockedAspect: number | null,
+  minSize = 24,
+): CropRect {
+  const minDim = Math.min(minSize, imgWidth, imgHeight);
+  const x0 = startRect.x;
+  const y0 = startRect.y;
+  const x1 = startRect.x + startRect.width;
+  const y1 = startRect.y + startRect.height;
+
+  if (lockedAspect && lockedAspect > 0) {
+    const aspect = lockedAspect;
+    const minW = aspect >= 1 ? Math.min(imgWidth, Math.max(minDim, minDim * aspect)) : minDim;
+    const minH = minW / aspect;
+
+    if (handle === 'se' || handle === 'sw' || handle === 'ne' || handle === 'nw') {
+      const anchorLeft = handle === 'se' || handle === 'ne';
+      const anchorTop = handle === 'se' || handle === 'sw';
+      const anchorX = anchorLeft ? x0 : x1;
+      const anchorY = anchorTop ? y0 : y1;
+      const maxW = anchorLeft ? imgWidth - anchorX : anchorX;
+      const maxH = anchorTop ? imgHeight - anchorY : anchorY;
+
+      const signedDx = anchorLeft ? dx : -dx;
+      const signedDy = anchorTop ? dy : -dy;
+      const candFromW = startRect.width + signedDx;
+      const candFromH = (startRect.height + signedDy) * aspect;
+      const useWidth = Math.abs(signedDx) >= Math.abs(signedDy * aspect);
+      let w = useWidth ? candFromW : candFromH;
+      const effectiveMaxW = Math.min(maxW, maxH * aspect);
+      const effectiveMinW = Math.min(effectiveMaxW, minW);
+      w = Math.min(effectiveMaxW, Math.max(effectiveMinW, w));
+      const h = Math.max(Math.min(maxH, minH), w / aspect);
+      w = h * aspect;
+
+      return {
+        x: anchorLeft ? anchorX : anchorX - w,
+        y: anchorTop ? anchorY : anchorY - h,
+        width: w,
+        height: h,
+      };
+    }
+
+    // Edge handles with aspect lock expand/shrink symmetrically around perpendicular center
+    if (handle === 'e' || handle === 'w') {
+      const anchorLeft = handle === 'e';
+      const anchorX = anchorLeft ? x0 : x1;
+      const maxW = anchorLeft ? imgWidth - anchorX : anchorX;
+      const cy = (y0 + y1) * 0.5;
+      const maxHalfH = Math.min(cy, imgHeight - cy);
+      const effectiveMaxW = Math.min(maxW, maxHalfH * 2 * aspect);
+      const effectiveMinW = Math.min(effectiveMaxW, minW);
+      const rawW = startRect.width + (anchorLeft ? dx : -dx);
+      const w = Math.min(effectiveMaxW, Math.max(effectiveMinW, rawW));
+      const h = w / aspect;
+      return {
+        x: anchorLeft ? anchorX : anchorX - w,
+        y: Math.min(imgHeight - h, Math.max(0, cy - h * 0.5)),
+        width: w,
+        height: h,
+      };
+    }
+
+    const anchorTop = handle === 's';
+    const anchorY = anchorTop ? y0 : y1;
+    const maxH = anchorTop ? imgHeight - anchorY : anchorY;
+    const cx = (x0 + x1) * 0.5;
+    const maxHalfW = Math.min(cx, imgWidth - cx);
+    const effectiveMaxH = Math.min(maxH, (maxHalfW * 2) / aspect);
+    const effectiveMinH = Math.min(effectiveMaxH, minH);
+    const rawH = startRect.height + (anchorTop ? dy : -dy);
+    const h = Math.min(effectiveMaxH, Math.max(effectiveMinH, rawH));
+    const w = h * aspect;
+    return {
+      x: Math.min(imgWidth - w, Math.max(0, cx - w * 0.5)),
+      y: anchorTop ? anchorY : anchorY - h,
+      width: w,
+      height: h,
+    };
+  }
+
+  // Freeform resizing
+  let nextX0 = x0;
+  let nextY0 = y0;
+  let nextX1 = x1;
+  let nextY1 = y1;
+
+  if (handle.includes('w')) {
+    nextX0 = Math.min(x1 - minDim, Math.max(0, x0 + dx));
+  }
+  if (handle.includes('e')) {
+    nextX1 = Math.max(x0 + minDim, Math.min(imgWidth, x1 + dx));
+  }
+  if (handle.includes('n')) {
+    nextY0 = Math.min(y1 - minDim, Math.max(0, y0 + dy));
+  }
+  if (handle.includes('s')) {
+    nextY1 = Math.max(y0 + minDim, Math.min(imgHeight, y1 + dy));
+  }
+
+  return {
+    x: nextX0,
+    y: nextY0,
+    width: nextX1 - nextX0,
+    height: nextY1 - nextY0,
   };
 }
 
@@ -502,13 +740,25 @@ export class NotelooSceneRenderer {
   private bodyMaterial!: THREE.MeshStandardMaterial;
   private keyEntries: KeyMeshEntry[] = [];
 
-  // 2D flat piano group (keys only, no piano body)
+  // 2D flat piano group (keys only, no piano body) & 2D falling-notes backdrop
   private piano2DGroup = new THREE.Group();
   private key2DEntries: Key2DMeshEntry[] = [];
   private key2DHitLine!: THREE.Mesh;
   private key2DHitLineMat!: THREE.MeshBasicMaterial;
   private current2DKeyCount: PianoKeyCount = 88;
   private current2DTotalWidth = PIANO_TOTAL_WIDTH;
+  private bg2DMesh!: THREE.Mesh;
+  private bg2DDummyTex!: THREE.DataTexture;
+  private bg2DUniforms!: {
+    uBgColor: { value: THREE.Color };
+    uBgOpacity: { value: number };
+    uHasImage: { value: number };
+    uImageTex: { value: THREE.Texture };
+    uImageOpacity: { value: number };
+    uPlaneAspect: { value: number };
+    uTexAspect: { value: number };
+    uFitMode: { value: number };
+  };
 
   // Live performance upward-rising note bars
   private readonly liveBars: LiveNoteBar[] = Array.from({ length: MAX_LIVE_BARS }, () => ({
@@ -586,6 +836,10 @@ export class NotelooSceneRenderer {
   private lastBodyModel = '';
   private customBgTexture: THREE.Texture | null = null;
   private lastCustomBgUrl: string | null = null;
+  private bg2DTexture: THREE.Texture | null = null;
+  private last2DBgImageUrl: string | null = null;
+  private bg2DLoadToken = 0;
+  private pendingBg2DLoad: Promise<void> | null = null;
   private keyEnvRenderTarget: THREE.WebGLRenderTarget | null = null;
   private onContextLostCb?: () => void;
   private onContextRestoredCb?: () => void;
@@ -728,6 +982,29 @@ export class NotelooSceneRenderer {
     this.gridHelper = new THREE.GridHelper(60, 48, '#292933', '#18181F');
     this.gridHelper.position.y = -0.17;
     this.scene.add(this.gridHelper);
+
+    this.bg2DDummyTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+    this.bg2DDummyTex.needsUpdate = true;
+    this.bg2DUniforms = {
+      uBgColor: { value: new THREE.Color('#000000') },
+      uBgOpacity: { value: 1 },
+      uHasImage: { value: 0 },
+      uImageTex: { value: this.bg2DDummyTex },
+      uImageOpacity: { value: 1 },
+      uPlaneAspect: { value: this.currentAspect },
+      uTexAspect: { value: 1 },
+      uFitMode: { value: 0 },
+    };
+    const bg2DMat = new THREE.ShaderMaterial({
+      vertexShader: BG_2D_VERTEX,
+      fragmentShader: BG_2D_FRAGMENT,
+      uniforms: this.bg2DUniforms,
+      depthWrite: false,
+    });
+    this.bg2DMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), bg2DMat);
+    this.bg2DMesh.position.set(0, 0, -0.1);
+    this.bg2DMesh.visible = false;
+    this.scene.add(this.bg2DMesh);
   }
 
   private buildLights(): void {
@@ -945,6 +1222,18 @@ export class NotelooSceneRenderer {
     if (this.key2DHitLine) {
       this.key2DHitLine.scale.y = 1 / Math.max(0.1, heightWorld);
     }
+    this.update2DBackgroundScale();
+  }
+
+  private update2DBackgroundScale(): void {
+    if (!this.bg2DMesh) return;
+    const { width, height, centerY } = compute2DBackgroundMetrics(
+      this.currentAspect,
+      this.config.piano.keyHeight2D ?? 1,
+    );
+    this.bg2DMesh.position.set(0, centerY, -0.1);
+    this.bg2DMesh.scale.set(width, height, 1);
+    this.bg2DUniforms.uPlaneAspect.value = width / Math.max(0.001, height);
   }
 
   private rebuildPianoChassis(model: StudioSceneConfig['piano']['model']): void {
@@ -1255,6 +1544,8 @@ export class NotelooSceneRenderer {
       atmospheric: 4,
     };
     this.skyUniforms.uMode.value = modeMap[env.type] ?? 1;
+    this.skyMesh.visible = !is2D;
+    this.bg2DMesh.visible = is2D;
     this.gridHelper.visible = !is2D && (env.type === 'geometric' || next.notes.showBeatGrid);
     this.stageFloor.visible = !is2D;
 
@@ -1262,15 +1553,84 @@ export class NotelooSceneRenderer {
     floorMat.opacity = env.floorOpacity;
     floorMat.metalness = env.stageFloorReflective ? 0.72 : 0.15;
 
-    if (env.type === 'custom-image' && env.customImageUrl && env.customImageUrl !== this.lastCustomBgUrl) {
+    // 2D falling-notes background customization
+    this.bg2DUniforms.uBgColor.value.set(env.background2DColor ?? '#000000');
+    this.bg2DUniforms.uBgOpacity.value = Math.min(1, Math.max(0, env.background2DOpacity ?? 1));
+    this.bg2DUniforms.uImageOpacity.value = Math.min(
+      1,
+      Math.max(0, env.background2DImageOpacity ?? 1),
+    );
+    this.bg2DUniforms.uFitMode.value = resolve2DBackgroundFitCode(env.background2DImageFit);
+
+    const next2DImg = env.background2DImageUrl ?? null;
+    if (!next2DImg) {
+      if (this.last2DBgImageUrl !== null) {
+        this.bg2DLoadToken += 1;
+        this.last2DBgImageUrl = null;
+        this.pendingBg2DLoad = null;
+        this.bg2DUniforms.uHasImage.value = 0;
+        this.bg2DUniforms.uImageTex.value = this.bg2DDummyTex;
+        this.bg2DTexture?.dispose();
+        this.bg2DTexture = null;
+      }
+    } else if (next2DImg !== this.last2DBgImageUrl) {
+      this.last2DBgImageUrl = next2DImg;
+      const loadToken = ++this.bg2DLoadToken;
+      this.pendingBg2DLoad = new Promise<void>((resolveLoad) => {
+        new THREE.TextureLoader().load(
+          next2DImg,
+          (tex) => {
+            if (loadToken !== this.bg2DLoadToken) {
+              tex.dispose();
+              resolveLoad();
+              return;
+            }
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.wrapS = THREE.ClampToEdgeWrapping;
+            tex.wrapT = THREE.ClampToEdgeWrapping;
+            tex.minFilter = THREE.LinearFilter;
+            tex.magFilter = THREE.LinearFilter;
+            tex.generateMipmaps = false;
+            tex.needsUpdate = true;
+            const img = tex.image as { width?: number; height?: number } | undefined;
+            const texAspect =
+              img && img.width && img.height ? img.width / Math.max(1, img.height) : 1;
+            this.bg2DTexture?.dispose();
+            this.bg2DTexture = tex;
+            this.bg2DUniforms.uTexAspect.value = texAspect;
+            this.bg2DUniforms.uImageTex.value = tex;
+            this.bg2DUniforms.uHasImage.value = 1;
+            resolveLoad();
+          },
+          undefined,
+          () => {
+            if (loadToken === this.bg2DLoadToken) {
+              this.bg2DUniforms.uHasImage.value = 0;
+              this.bg2DUniforms.uImageTex.value = this.bg2DDummyTex;
+            }
+            resolveLoad();
+          },
+        );
+      });
+    }
+
+    if (!is2D && env.type === 'custom-image' && env.customImageUrl && env.customImageUrl !== this.lastCustomBgUrl) {
       this.lastCustomBgUrl = env.customImageUrl;
       new THREE.TextureLoader().load(env.customImageUrl, (tex) => {
         this.customBgTexture?.dispose();
         this.customBgTexture = tex;
         this.scene.background = tex;
       });
-    } else if (env.type !== 'custom-image') {
+    } else if (is2D || env.type !== 'custom-image') {
       this.scene.background = null;
+    } else if (!is2D && env.type === 'custom-image' && this.customBgTexture) {
+      this.scene.background = this.customBgTexture;
+    }
+  }
+
+  async waitForAssets(): Promise<void> {
+    if (this.pendingBg2DLoad) {
+      await this.pendingBg2DLoad;
     }
   }
 
@@ -1875,6 +2235,8 @@ export class NotelooSceneRenderer {
     }
     this.controls?.dispose();
     this.customBgTexture?.dispose();
+    this.bg2DTexture?.dispose();
+    this.bg2DDummyTex?.dispose();
     this.keyEnvRenderTarget?.dispose();
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh || obj instanceof THREE.LineSegments) {

@@ -299,6 +299,11 @@ export const DEFAULT_SCENE_CONFIG: StudioSceneConfig = {
     floorOpacity: 0.72,
     starDensity: 1.0,
     auroraSpeed: 1.0,
+    background2DColor: '#000000',
+    background2DOpacity: 1,
+    background2DImageUrl: null,
+    background2DImageOpacity: 1,
+    background2DImageFit: 'cover',
   },
   effects: createDefaultEffects(),
   audio: {

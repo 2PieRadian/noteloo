@@ -81,6 +81,7 @@ export async function exportProjectVideo(
   sceneRenderer.setQuality(quality);
   sceneRenderer.setMidi(project.midi);
   sceneRenderer.resize(width, height);
+  await sceneRenderer.waitForAssets();
 
   try {
     // 1. Offline Audio Rendering
