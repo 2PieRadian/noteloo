@@ -415,7 +415,7 @@ export const SustainModeSchema = z.enum(['auto', 'midi', 'always', 'off']);
 export type SustainMode = z.infer<typeof SustainModeSchema>;
 
 export const AudioEngineConfigSchema = z.object({
-  preset: z.enum(['concert-grand', 'electric-rhodes', 'aurora-synth', 'soft-felt']),
+  preset: z.enum(['concert-grand', 'rich-grand', 'electric-rhodes', 'aurora-synth', 'soft-felt']),
   masterVolume: z.number().min(0).max(2),
   reverbWet: z.number().min(0).max(1),
   eqLow: z.number().min(-12).max(12),

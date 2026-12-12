@@ -52,7 +52,7 @@ export interface CachedPcmBank {
   soundboardIrR: Float32Array;
 }
 
-interface DecodedSamplePcm {
+export interface DecodedSamplePcm {
   channels: Float32Array[];
   length: number;
 }
@@ -452,7 +452,13 @@ export function preloadConcertGrandSamples(basePath = '/samples/concert-grand'):
   void fetchRawSampleBytes(basePath);
 }
 
-function findNearestInList(midi: number, sortedMidis: readonly number[]): number {
+export function getDecodedConcertGrandSamples(
+  sampleRate: number,
+): Map<number, DecodedSamplePcm> | undefined {
+  return decodedSampleCacheBySr.get(sampleRate);
+}
+
+export function findNearestInList(midi: number, sortedMidis: readonly number[]): number {
   let best = sortedMidis[0]!;
   let bestDist = Math.abs(midi - best);
   for (let i = 1; i < sortedMidis.length; i++) {
@@ -466,7 +472,7 @@ function findNearestInList(midi: number, sortedMidis: readonly number[]): number
   return best;
 }
 
-const SALAMANDER_ANCHOR_MIDIS = SALAMANDER_SAMPLE_MAP.map((s) => s.midi);
+export const SALAMANDER_ANCHOR_MIDIS = SALAMANDER_SAMPLE_MAP.map((s) => s.midi);
 
 /**
  * Polyphonic Concert Grand Piano instrument using real 30-zone stereo Yamaha C5 Salamander

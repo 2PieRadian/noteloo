@@ -74,7 +74,10 @@ import { estimateExportSizeMb, resolveExportDimensions } from '@noteloo/render-e
 import {
   CONCERT_GRAND_ANCHOR_MIDIS,
   SALAMANDER_SAMPLE_MAP,
+  createSoftCeilingCurve,
   getConcertGrandPcmBank,
+  getRichGrandPcmBank,
+  softLimitSample,
 } from '@noteloo/audio-engine';
 
 describe('MIDI Engine & 88-Key Layout', () => {
@@ -1104,6 +1107,83 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
       );
       expect(existsSync(samplePath)).toBe(true);
     }
+  });
+
+  it('provides Rich Grand Piano with deep bass fundamental warmth, controlled peak headroom, and soft-ceiling protection', () => {
+    expect(DEFAULT_SCENE_CONFIG.audio.preset).toBe('rich-grand');
+    expect(
+      AudioEngineConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.audio, preset: 'rich-grand' }).preset,
+    ).toBe('rich-grand');
+    expect(
+      AudioEngineConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.audio, preset: 'concert-grand' })
+        .preset,
+    ).toBe('concert-grand');
+
+    const sr = 48000;
+    const richBank = getRichGrandPcmBank(sr);
+    const concertBank = getConcertGrandPcmBank(sr);
+    expect(richBank.notes.size).toBe(CONCERT_GRAND_ANCHOR_MIDIS.length);
+
+    for (const midi of CONCERT_GRAND_ANCHOR_MIDIS) {
+      const pair = richBank.notes.get(midi)!;
+      expect(pair).toBeDefined();
+      for (const layer of [pair.soft, pair.forte]) {
+        expect(layer[0]).toBe(0);
+        let peak = 0;
+        let nonFinite = 0;
+        for (let i = 0; i < layer.length; i++) {
+          const v = layer[i]!;
+          if (!Number.isFinite(v)) nonFinite += 1;
+          const av = Math.abs(v);
+          if (av > peak) peak = av;
+        }
+        expect(nonFinite).toBe(0);
+        expect(peak).toBeGreaterThan(0.05);
+        expect(peak).toBeLessThanOrEqual(0.4);
+      }
+    }
+
+    const goertzel = (samples: Float32Array, freq: number): number => {
+      const n = Math.min(samples.length, Math.floor(sr * 0.45));
+      const w = (2 * Math.PI * freq) / sr;
+      const coeff = 2 * Math.cos(w);
+      let s1 = 0;
+      let s2 = 0;
+      for (let i = 0; i < n; i++) {
+        const s0 = samples[i]! + coeff * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+      }
+      return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)) / (n * 0.5);
+    };
+
+    // Bass anchor (midi 26, D1 ~ 36.71Hz) should have much richer fundamental vs 6th harmonic than Concert Grand
+    const bassF0 = 440 * Math.pow(2, (26 - 69) / 12);
+    const richBass = richBank.notes.get(26)!.forte;
+    const concertBass = concertBank.notes.get(26)!.forte;
+    const richBassRatio = goertzel(richBass, bassF0) / Math.max(1e-6, goertzel(richBass, bassF0 * 6));
+    const concertBassRatio =
+      goertzel(concertBass, bassF0) / Math.max(1e-6, goertzel(concertBass, bassF0 * 6));
+    expect(richBassRatio).toBeGreaterThan(concertBassRatio * 2);
+
+    // Mid anchor (midi 61, C#4 ~ 277.18Hz) should have softer 4th harmonic punch than Concert Grand
+    const midF0 = 440 * Math.pow(2, (61 - 69) / 12);
+    const richMid = richBank.notes.get(61)!.forte;
+    const concertMid = concertBank.notes.get(61)!.forte;
+    const richMidRatio = goertzel(richMid, midF0) / Math.max(1e-6, goertzel(richMid, midF0 * 4));
+    const concertMidRatio =
+      goertzel(concertMid, midF0) / Math.max(1e-6, goertzel(concertMid, midF0 * 4));
+    expect(richMidRatio).toBeGreaterThan(concertMidRatio * 1.5);
+
+    // Soft-ceiling protection keeps normal signals 1:1 and never clips even on extreme overloads
+    expect(softLimitSample(0.45, 0.62, 0.94)).toBeCloseTo(0.45, 6);
+    expect(softLimitSample(4.5, 0.62, 0.94)).toBeLessThan(0.95);
+    expect(softLimitSample(-4.5, 0.62, 0.94)).toBeGreaterThan(-0.95);
+    const curve = createSoftCeilingCurve(0.62, 0.94, 4097);
+    expect(curve).toHaveLength(4097);
+    expect(curve[2048]).toBeCloseTo(0, 6);
+    expect(curve[4096]!).toBeLessThan(0.95);
+    expect(curve[0]!).toBeGreaterThan(-0.95);
   });
 
   it('supports distinct left and right hand pressed key colors across schema, scheduler, and store', () => {

@@ -10,6 +10,7 @@ import {
 } from '@noteloo/midi-engine';
 import {
   DEFAULT_SCENE_CONFIG,
+  type AudioEngineConfig,
   type BackgroundImageFit,
   type MidiControlEvent,
   type MidiNote,
@@ -98,15 +99,19 @@ export function LivePage(): React.JSX.Element {
   const [liveViewportSize, setLiveViewportSize] = useState({ width: 1280, height: 720 });
   const [highlightKeys3D, setHighlightKeys3D] = useState(false);
   const [highlightKeys2D, setHighlightKeys2D] = useState(true);
+  const [audioPreset, setAudioPreset] = useState<AudioEngineConfig['preset']>(
+    DEFAULT_SCENE_CONFIG.audio.preset,
+  );
   const [noteRelease, setNoteRelease] = useState(DEFAULT_SCENE_CONFIG.audio.noteRelease);
   const [sustainLocked, setSustainLocked] = useState(false);
   const liveAudioConfig = useMemo(
     () => ({
       ...DEFAULT_SCENE_CONFIG.audio,
+      preset: audioPreset,
       noteRelease,
       sustainMode: sustainLocked ? ('always' as const) : DEFAULT_SCENE_CONFIG.audio.sustainMode,
     }),
-    [noteRelease, sustainLocked],
+    [audioPreset, noteRelease, sustainLocked],
   );
   const liveAudioConfigRef = useRef(liveAudioConfig);
   liveAudioConfigRef.current = liveAudioConfig;
@@ -663,6 +668,21 @@ export function LivePage(): React.JSX.Element {
             Interactive Piano Strip — Play with mouse, touch, or QWERTY keys (A–L, Space = Sustain)
           </span>
           <div className="flex flex-wrap items-center gap-3">
+            <Select
+              value={audioPreset}
+              onValueChange={(v) => setAudioPreset(v as AudioEngineConfig['preset'])}
+            >
+              <SelectTrigger aria-label="Piano Sound Preset" className="h-7 w-44 text-[11px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="rich-grand">Rich Grand Piano</SelectItem>
+                <SelectItem value="concert-grand">Concert Grand Piano</SelectItem>
+                <SelectItem value="electric-rhodes">Electric Rhodes</SelectItem>
+                <SelectItem value="aurora-synth">Aurora Synth</SelectItem>
+                <SelectItem value="soft-felt">Soft Felt Piano</SelectItem>
+              </SelectContent>
+            </Select>
             <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1">
               <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Release</span>
               <Slider

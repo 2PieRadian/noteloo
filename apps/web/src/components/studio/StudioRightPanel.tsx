@@ -381,7 +381,8 @@ export function StudioRightPanel(): React.JSX.Element {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="concert-grand">Concert Grand</SelectItem>
+                    <SelectItem value="rich-grand">Rich Grand Piano</SelectItem>
+                    <SelectItem value="concert-grand">Concert Grand Piano</SelectItem>
                     <SelectItem value="electric-rhodes">Electric Rhodes</SelectItem>
                     <SelectItem value="aurora-synth">Aurora Synth</SelectItem>
                     <SelectItem value="soft-felt">Soft Felt Piano</SelectItem>

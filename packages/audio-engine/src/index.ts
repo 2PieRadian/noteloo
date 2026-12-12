@@ -10,6 +10,11 @@ import {
   prepareConcertGrandSamples,
   preloadConcertGrandSamples,
 } from './concertGrand.js';
+import {
+  RichGrandInstrument,
+  createSoftCeilingCurve,
+  prepareRichGrandSamples,
+} from './richGrand.js';
 
 export {
   CONCERT_GRAND_ANCHOR_MIDIS,
@@ -19,16 +24,39 @@ export {
   prepareConcertGrandSamples,
   preloadConcertGrandSamples,
 } from './concertGrand.js';
+export {
+  RichGrandInstrument,
+  createSoftCeilingCurve,
+  getRichGrandPcmBank,
+  prepareRichGrandSamples,
+  softLimitSample,
+} from './richGrand.js';
 
 export function midiNumberToFrequency(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-function resolveReverbWet(preset: AudioEngineConfig['preset'], reverbWet: number): number {
-  return preset === 'concert-grand' ? Math.min(0.42, reverbWet * 0.42) : reverbWet;
+function isGrandPreset(
+  preset: AudioEngineConfig['preset'],
+): preset is 'concert-grand' | 'rich-grand' {
+  return preset === 'concert-grand' || preset === 'rich-grand';
 }
 
-function createSynthForPreset(preset: Exclude<AudioEngineConfig['preset'], 'concert-grand'>): Tone.PolySynth {
+function prepareSamplesForPreset(preset: AudioEngineConfig['preset']): Promise<boolean> {
+  if (preset === 'rich-grand') return prepareRichGrandSamples();
+  if (preset === 'concert-grand') return prepareConcertGrandSamples();
+  return Promise.resolve(false);
+}
+
+function resolveReverbWet(preset: AudioEngineConfig['preset'], reverbWet: number): number {
+  if (preset === 'concert-grand') return Math.min(0.42, reverbWet * 0.42);
+  if (preset === 'rich-grand') return Math.min(0.45, reverbWet * 0.44);
+  return reverbWet;
+}
+
+function createSynthForPreset(
+  preset: Exclude<AudioEngineConfig['preset'], 'concert-grand' | 'rich-grand'>,
+): Tone.PolySynth {
   switch (preset) {
     case 'electric-rhodes':
       return new Tone.PolySynth(Tone.FMSynth, {
@@ -57,12 +85,15 @@ function createSynthForPreset(preset: Exclude<AudioEngineConfig['preset'], 'conc
  * Audio-clock-synchronized Tone.js engine for real-time MIDI playback & live keyboard input.
  */
 export class PianoAudioEngine {
-  private grandPiano: ConcertGrandInstrument | null = null;
+  private grandPiano: ConcertGrandInstrument | RichGrandInstrument | null = null;
   private synth: Tone.PolySynth | null = null;
   private eq: Tone.EQ3 | null = null;
   private reverb: Tone.Reverb | null = null;
   private gain: Tone.Gain | null = null;
-  private currentPreset: AudioEngineConfig['preset'] = 'concert-grand';
+  private masterSafeComp: Tone.Compressor | null = null;
+  private masterSoftCeiling: Tone.WaveShaper | null = null;
+  private masterProtectionActive = false;
+  private currentPreset: AudioEngineConfig['preset'] = 'rich-grand';
   private initialized = false;
   private startPromise: Promise<void> | null = null;
 
@@ -96,7 +127,7 @@ export class PianoAudioEngine {
   async ensureStarted(config: AudioEngineConfig): Promise<void> {
     if (this.initialized) {
       this.applyConfig(config);
-      if (config.preset === 'concert-grand') {
+      if (isGrandPreset(config.preset)) {
         await this.upgradeGrandSamplesIfNeeded();
       }
       return;
@@ -108,13 +139,25 @@ export class PianoAudioEngine {
     }
 
     this.startPromise = (async () => {
-      const samplePrep =
-        config.preset === 'concert-grand' ? prepareConcertGrandSamples() : Promise.resolve(false);
+      const samplePrep = prepareSamplesForPreset(config.preset);
       await Tone.start();
       await samplePrep;
       if (this.initialized) return;
 
-      this.gain = new Tone.Gain(config.masterVolume).toDestination();
+      this.gain = new Tone.Gain(config.masterVolume);
+      this.masterSoftCeiling = new Tone.WaveShaper(createSoftCeilingCurve(0.64, 0.94, 4097));
+      this.masterSoftCeiling.oversample = '2x';
+      this.masterSafeComp = new Tone.Compressor({
+        threshold: -4.5,
+        ratio: 10,
+        attack: 0.002,
+        release: 0.14,
+        knee: 6,
+      }).connect(this.masterSoftCeiling);
+      this.masterSoftCeiling.toDestination();
+
+      this.syncMasterOutputRouting(config.preset);
+
       this.reverb = new Tone.Reverb({
         decay: 1.15,
         preDelay: 0.012,
@@ -142,12 +185,29 @@ export class PianoAudioEngine {
     }
   }
 
+  private syncMasterOutputRouting(preset: AudioEngineConfig['preset']): void {
+    if (!this.gain) return;
+    const shouldProtect = preset === 'rich-grand';
+    if (this.masterProtectionActive === shouldProtect && this.initialized) return;
+
+    this.gain.disconnect();
+    if (shouldProtect && this.masterSafeComp) {
+      this.gain.connect(this.masterSafeComp);
+      this.masterProtectionActive = true;
+    } else {
+      this.gain.toDestination();
+      this.masterProtectionActive = false;
+    }
+  }
+
   private async upgradeGrandSamplesIfNeeded(): Promise<void> {
-    const loaded = await prepareConcertGrandSamples();
+    const targetPreset = this.currentPreset;
+    if (!isGrandPreset(targetPreset)) return;
+    const loaded = await prepareSamplesForPreset(targetPreset);
     if (
       loaded &&
       this.initialized &&
-      this.currentPreset === 'concert-grand' &&
+      this.currentPreset === targetPreset &&
       this.eq &&
       this.grandPiano &&
       !this.isPlaying
@@ -155,7 +215,7 @@ export class PianoAudioEngine {
       // Rebuild once if previous instrument was created before samples finished decoding
       if (!this.grandPianoUsesSamples()) {
         this.disposeActiveInstrument();
-        this.mountInstrument('concert-grand');
+        this.mountInstrument(targetPreset);
       }
     }
   }
@@ -170,7 +230,13 @@ export class PianoAudioEngine {
   private mountInstrument(preset: AudioEngineConfig['preset']): void {
     if (!this.eq) return;
     this.currentPreset = preset;
-    if (preset === 'concert-grand') {
+    this.syncMasterOutputRouting(preset);
+    if (preset === 'rich-grand') {
+      this.grandPiano = new RichGrandInstrument(this.eq);
+      this.grandPiano.setNoteRelease(this.noteReleaseSec);
+      this.grandPiano.setSustain(this.sustainDown);
+      this.synth = null;
+    } else if (preset === 'concert-grand') {
       this.grandPiano = new ConcertGrandInstrument(this.eq);
       this.grandPiano.setNoteRelease(this.noteReleaseSec);
       this.grandPiano.setSustain(this.sustainDown);
@@ -202,7 +268,7 @@ export class PianoAudioEngine {
     this.noteReleaseSec = config.noteRelease ?? 0.38;
     this.configSustainLatch = config.sustainMode === 'always' && (config.sustainAmount ?? 0.65) > 0;
     if (!this.initialized) {
-      if (config.preset === 'concert-grand') {
+      if (isGrandPreset(config.preset)) {
         preloadConcertGrandSamples();
       }
       return;
@@ -226,7 +292,7 @@ export class PianoAudioEngine {
     if (config.preset !== this.currentPreset && this.eq) {
       this.disposeActiveInstrument();
       this.mountInstrument(config.preset);
-      if (config.preset === 'concert-grand') {
+      if (isGrandPreset(config.preset)) {
         void this.upgradeGrandSamplesIfNeeded();
       }
     }
@@ -549,9 +615,14 @@ export class PianoAudioEngine {
     this.eq?.dispose();
     this.reverb?.dispose();
     this.gain?.dispose();
+    this.masterSafeComp?.dispose();
+    this.masterSoftCeiling?.dispose();
     this.eq = null;
     this.reverb = null;
     this.gain = null;
+    this.masterSafeComp = null;
+    this.masterSoftCeiling = null;
+    this.masterProtectionActive = false;
     this.initialized = false;
     this.startPromise = null;
   }
@@ -593,10 +664,23 @@ export async function renderMidiToAudioBuffer(
 
   const toneBuf = await Tone.Offline(
     async () => {
-      if (config.preset === 'concert-grand') {
-        await prepareConcertGrandSamples();
+      await prepareSamplesForPreset(config.preset);
+      const gain = new Tone.Gain(config.masterVolume);
+      if (config.preset === 'rich-grand') {
+        const ceiling = new Tone.WaveShaper(createSoftCeilingCurve(0.64, 0.94, 4097));
+        ceiling.oversample = '2x';
+        const comp = new Tone.Compressor({
+          threshold: -4.5,
+          ratio: 10,
+          attack: 0.002,
+          release: 0.14,
+          knee: 6,
+        }).connect(ceiling);
+        ceiling.toDestination();
+        gain.connect(comp);
+      } else {
+        gain.toDestination();
       }
-      const gain = new Tone.Gain(config.masterVolume).toDestination();
       const reverb = new Tone.Reverb({
         decay: 1.15,
         preDelay: 0.012,
@@ -605,8 +689,11 @@ export async function renderMidiToAudioBuffer(
       await reverb.generate();
       const eq = new Tone.EQ3({ low: config.eqLow, mid: 0, high: config.eqHigh }).connect(reverb);
 
-      if (config.preset === 'concert-grand') {
-        const grand = new ConcertGrandInstrument(eq);
+      if (isGrandPreset(config.preset)) {
+        const grand =
+          config.preset === 'rich-grand'
+            ? new RichGrandInstrument(eq)
+            : new ConcertGrandInstrument(eq);
         grand.setNoteRelease(config.noteRelease ?? 0.38);
         for (const note of audibleNotes) {
           const effectiveDur = note.audioDuration ?? note.duration;
