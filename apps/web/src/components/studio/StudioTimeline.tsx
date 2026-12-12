@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { computeMidiEnergyPeaks, PianoAudioEngine } from '@noteloo/audio-engine';
 import { useStudioStore } from '@noteloo/editor-core';
 import { buildMidiIndex } from '@noteloo/midi-engine';
@@ -11,6 +11,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Slider,
 } from '@noteloo/ui';
 import {
   ChevronDown,
@@ -59,10 +60,43 @@ export function StudioTimeline({
     [project?.midi],
   );
 
+  const duration = Math.max(10, project?.duration ?? 10);
+  const clampedSec = Math.min(duration, Math.max(0, currentSecDisplay));
+
+  const seekBarRef = useRef<HTMLDivElement>(null);
+  const currentTimeRef = useRef(clampedSec);
+  currentTimeRef.current = clampedSec;
+
+  const [hoverPreview, setHoverPreview] = useState<{ sec: number; pct: number } | null>(null);
+
+  const seekTo = useCallback(
+    (sec: number) => {
+      const clamped = Math.min(duration, Math.max(0, sec));
+      currentTimeRef.current = clamped;
+      onSeek(clamped);
+      setPlayheadSec(clamped);
+    },
+    [duration, onSeek, setPlayheadSec],
+  );
+
+  useEffect(() => {
+    const el = seekBarRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const primaryDelta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : -e.deltaY;
+      if (primaryDelta === 0) return;
+      const direction = primaryDelta > 0 ? 1 : -1;
+      const step = e.shiftKey ? 0.25 : Math.min(5, Math.max(0.5, duration * 0.01));
+      seekTo(currentTimeRef.current + direction * step);
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [duration, seekTo]);
+
   if (!project) return <div />;
 
-  const duration = Math.max(10, project.duration);
-  const playheadPct = Math.min(100, Math.max(0, (currentSecDisplay / duration) * 100));
+  const playheadPct = Math.min(100, Math.max(0, (clampedSec / duration) * 100));
 
   const handleTogglePlay = async () => {
     await audioEngine.ensureStarted(project.scene.audio);
@@ -88,9 +122,14 @@ export function StudioTimeline({
   const handleRulerClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    const sec = ratio * duration;
-    onSeek(sec);
-    setPlayheadSec(sec);
+    seekTo(ratio * duration);
+  };
+
+  const handleSeekBarMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    setHoverPreview({ sec: ratio * duration, pct: ratio * 100 });
   };
 
   const handleAddCameraKeyframe = () => {
@@ -109,8 +148,8 @@ export function StudioTimeline({
   return (
     <div className="flex flex-col border-t border-[#292933] bg-[#121216] noteloo-interactive">
       {/* Timeline Transport Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#292933] px-3 py-1.5">
-        <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#292933] px-3 py-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <Button
             size="icon-sm"
             variant="ghost"
@@ -136,12 +175,43 @@ export function StudioTimeline({
             {isPlaying ? 'Pause' : 'Play'}
           </Button>
           <span className="ml-2 font-mono text-xs text-[#E4E4E7]">
-            {formatTimecode(currentSecDisplay)}
+            {formatTimecode(clampedSec)}
           </span>
           <span className="font-mono text-xs text-[#A1A1AA]">/ {formatTimecode(duration)}</span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Center MIDI Seekbar (click, drag, or scroll to scrub) */}
+        <div
+          ref={seekBarRef}
+          onMouseMove={handleSeekBarMouseMove}
+          onMouseLeave={() => setHoverPreview(null)}
+          title="Click, drag, or scroll to seek MIDI (hold Shift for fine scrub)"
+          className="relative order-last flex w-full basis-full items-center md:order-none md:min-w-[180px] md:flex-1 md:basis-auto md:px-2"
+        >
+          {hoverPreview && (
+            <div
+              className="pointer-events-none absolute -top-7 z-20 -translate-x-1/2 rounded border border-[#292933] bg-[#09090B]/95 px-1.5 py-0.5 font-mono text-[10px] text-[#E4E4E7] shadow-md"
+              style={{ left: `${hoverPreview.pct}%` }}
+            >
+              {formatTimecode(hoverPreview.sec)}
+            </div>
+          )}
+          <Slider
+            value={[clampedSec]}
+            min={0}
+            max={duration}
+            step={0.05}
+            onValueChange={([val]) => {
+              if (typeof val === 'number') {
+                seekTo(val);
+              }
+            }}
+            aria-label="Seek MIDI playback"
+            className="cursor-pointer"
+          />
+        </div>
+
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <Button
             size="sm"
             variant={project.loopEnabled ? 'cyan' : 'ghost'}

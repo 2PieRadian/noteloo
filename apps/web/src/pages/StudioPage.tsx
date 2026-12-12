@@ -334,7 +334,10 @@ export function StudioPage(): React.JSX.Element {
       <StudioTimeline
         audioEngine={audioEngine}
         currentSecDisplay={currentSecDisplay}
-        onSeek={(sec) => seekRequestRef.current?.(sec)}
+        onSeek={(sec) => {
+          seekRequestRef.current?.(sec);
+          setCurrentSecDisplay(sec);
+        }}
       />
 
       {/* Export Video Dialog */}

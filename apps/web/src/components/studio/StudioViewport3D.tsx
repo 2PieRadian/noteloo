@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import gsap from 'gsap';
 import { PianoAudioEngine } from '@noteloo/audio-engine';
 import { evaluateKeyframesAtTime, useStudioStore } from '@noteloo/editor-core';
@@ -70,8 +70,14 @@ export function StudioViewport3D({
   const songTimeRef = useRef(0);
   const isPlayingRef = useRef(isPlaying);
   const projectRef = useRef(project);
+  const midiIndex = useMemo(
+    () => (project?.midi ? buildMidiIndex(project.midi) : null),
+    [project?.midi],
+  );
+  const midiIndexRef = useRef(midiIndex);
   isPlayingRef.current = isPlaying;
   projectRef.current = project;
+  midiIndexRef.current = midiIndex;
 
   useEffect(() => {
     void detectGraphicsCapabilities().then(setCaps);
@@ -103,10 +109,9 @@ export function StudioViewport3D({
     if (!seekRequestRef) return;
     seekRequestRef.current = (sec: number) => {
       songTimeRef.current = sec;
-      const p = projectRef.current;
-      if (p) {
-        const index = buildMidiIndex(p.midi);
-        audioEngine.seek(sec, index.audioNotes);
+      const idx = midiIndexRef.current;
+      if (idx) {
+        audioEngine.seek(sec, idx.audioNotes);
       }
       rendererRef.current?.resetEffects();
     };

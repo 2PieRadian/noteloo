@@ -297,7 +297,7 @@ export const DEFAULT_SCENE_CONFIG: StudioSceneConfig = {
   audio: {
     preset: 'concert-grand',
     masterVolume: 0.85,
-    reverbWet: 0.28,
+    reverbWet: 0.35,
     eqLow: 1,
     eqHigh: 2,
     playbackRate: 1,
