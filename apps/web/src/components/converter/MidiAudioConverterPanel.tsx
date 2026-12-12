@@ -194,12 +194,14 @@ export function MidiAudioConverterPanel({
     const effectiveConfig: AudioEngineConfig = settings.faithfulMidiMode
       ? { ...audioConfig, playbackRate: 1 }
       : audioConfig;
-    await previewEngine.ensureStarted(effectiveConfig);
     if (previewPlaying) {
+      await previewEngine.ensureStarted(effectiveConfig);
       const pausedAt = previewEngine.pausePlayback();
       setPreviewTime(pausedAt);
       setPreviewPlaying(false);
     } else {
+      previewEngine.setActiveNotes(previewNotes);
+      await previewEngine.ensureStarted(effectiveConfig);
       const startAt = previewTime >= midi.duration ? 0 : previewTime;
       previewEngine.startPlayback(previewNotes, startAt, effectiveConfig.playbackRate);
       setPreviewPlaying(true);

@@ -160,8 +160,8 @@ export function StudioTimeline({
   const playheadPct = Math.min(100, Math.max(0, (clampedSec / duration) * 100));
 
   const handleTogglePlay = async () => {
-    await audioEngine.ensureStarted(project.scene.audio);
     if (isPlaying) {
+      await audioEngine.ensureStarted(project.scene.audio);
       const paused = audioEngine.pausePlayback();
       setPlayheadSec(paused);
       setPlaying(false);
@@ -170,6 +170,8 @@ export function StudioTimeline({
         sustainMode: project.scene.audio.sustainMode,
         sustainAmount: project.scene.audio.sustainAmount,
       });
+      audioEngine.setActiveNotes(idx.audioNotes);
+      await audioEngine.ensureStarted(project.scene.audio);
       const startAt = currentSecDisplay >= duration ? 0 : currentSecDisplay;
       audioEngine.startPlayback(idx.audioNotes, startAt, project.scene.audio.playbackRate);
       setPlaying(true);

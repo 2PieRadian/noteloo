@@ -1122,7 +1122,7 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
   });
 
   it('provides Rich Grand Piano with deep bass fundamental warmth, controlled peak headroom, and soft-ceiling protection', () => {
-    expect(DEFAULT_SCENE_CONFIG.audio.preset).toBe('rich-grand');
+    expect(DEFAULT_SCENE_CONFIG.audio.preset).toBe('salamander');
     expect(
       AudioEngineConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.audio, preset: 'rich-grand' }).preset,
     ).toBe('rich-grand');

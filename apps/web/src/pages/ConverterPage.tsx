@@ -38,7 +38,7 @@ export function ConverterPage(): React.JSX.Element {
   const [isDragging, setIsDragging] = useState(false);
   const [audioConfig, setAudioConfig] = useState<AudioEngineConfig>(() => ({
     ...DEFAULT_SCENE_CONFIG.audio,
-    preset: 'rich-grand',
+    preset: 'salamander',
     sustainMode: 'auto',
     playbackRate: 1,
   }));

@@ -49,6 +49,7 @@ import { ImageCropModal } from './ImageCropModal.js';
 export function StudioLeftPanel(): React.JSX.Element {
   const midiInputRef = useRef<HTMLInputElement>(null);
   const bgImgInputRef = useRef<HTMLInputElement>(null);
+  const scrollViewportRef = useRef<HTMLDivElement>(null);
   const [crop2DSrc, setCrop2DSrc] = useState<string | null>(null);
   const { getToken } = useNotelooAuth();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
@@ -143,7 +144,15 @@ export function StudioLeftPanel(): React.JSX.Element {
         }}
       />
 
-      <Tabs defaultValue="midi" className="flex h-full flex-col">
+      <Tabs
+        defaultValue="midi"
+        onValueChange={() => {
+          if (scrollViewportRef.current) {
+            scrollViewportRef.current.scrollTop = 0;
+          }
+        }}
+        className="flex h-full flex-col"
+      >
         <div className="border-b border-[#292933] px-2.5 py-2">
           <TabsList className="grid w-full grid-cols-5 h-8">
             <TabsTrigger value="midi" className="text-[11px] px-1">
@@ -164,7 +173,7 @@ export function StudioLeftPanel(): React.JSX.Element {
           </TabsList>
         </div>
 
-        <ScrollArea className="flex-1 p-3">
+        <ScrollArea viewportRef={scrollViewportRef} className="flex-1 p-3">
           {/* MIDI & TRACKS */}
           <TabsContent value="midi" className="mt-0 space-y-4">
             <div className="space-y-2">

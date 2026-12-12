@@ -56,7 +56,7 @@ function decodeSalamanderMp3(file: string, sampleRate = 48000): { L: Float32Arra
 
 describe('Reference Grand Piano Preset', () => {
   it('registers reference-grand in AudioEngineConfigSchema without altering existing defaults', () => {
-    expect(DEFAULT_SCENE_CONFIG.audio.preset).toBe('rich-grand');
+    expect(DEFAULT_SCENE_CONFIG.audio.preset).toBe('salamander');
     expect(
       AudioEngineConfigSchema.parse({ ...DEFAULT_SCENE_CONFIG.audio, preset: 'reference-grand' })
         .preset,

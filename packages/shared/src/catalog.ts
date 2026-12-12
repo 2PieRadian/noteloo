@@ -308,7 +308,7 @@ export const DEFAULT_SCENE_CONFIG: StudioSceneConfig = {
   },
   effects: createDefaultEffects(),
   audio: {
-    preset: 'rich-grand',
+    preset: 'salamander',
     masterVolume: 0.9,
     reverbWet: 0.24,
     eqLow: 0,

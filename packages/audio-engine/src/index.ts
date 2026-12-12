@@ -31,8 +31,15 @@ import {
 } from './referenceGrandConfig.js';
 import { createTransparentPeakGuardCurve } from './referenceGrandDsp.js';
 import {
+  DEFAULT_SALAMANDER_CONFIG,
+  RAW_BYPASS_SALAMANDER_CONFIG,
+  resolveSalamanderConfig,
+  type SalamanderConfig,
+} from './salamanderConfig.js';
+import {
   DEFAULT_SALAMANDER_BASE_PATH,
   SalamanderGrandInstrument,
+  computeSalamanderVelocityGain,
   getSalamanderSampleStatus,
   prepareSalamanderSamples,
   prepareSalamanderSamplesForNotes,
@@ -82,8 +89,15 @@ export {
   type ReferenceGrandSampleStatus,
 } from './referenceGrand.js';
 export {
+  DEFAULT_SALAMANDER_CONFIG,
+  RAW_BYPASS_SALAMANDER_CONFIG,
+  resolveSalamanderConfig,
+  type SalamanderConfig,
+} from './salamanderConfig.js';
+export {
   DEFAULT_SALAMANDER_BASE_PATH,
   SalamanderGrandInstrument,
+  computeSalamanderVelocityGain,
   ensureSalamanderSfzBank,
   getLoadedSalamanderSfzBank,
   getSalamanderSampleStatus,
@@ -133,7 +147,13 @@ function prepareSamplesForPreset(
 }
 
 function resolveReverbWet(preset: AudioEngineConfig['preset'], reverbWet: number): number {
-  if (preset === 'salamander' || preset === 'reference-grand') {
+  if (preset === 'salamander') {
+    return Math.min(
+      DEFAULT_SALAMANDER_CONFIG.roomAmbienceMaxWet,
+      reverbWet * DEFAULT_SALAMANDER_CONFIG.roomAmbienceScale,
+    );
+  }
+  if (preset === 'reference-grand') {
     return Math.min(
       DEFAULT_REFERENCE_GRAND_CONFIG.roomAmbienceMaxWet,
       reverbWet * DEFAULT_REFERENCE_GRAND_CONFIG.roomAmbienceScale,
@@ -142,6 +162,107 @@ function resolveReverbWet(preset: AudioEngineConfig['preset'], reverbWet: number
   if (preset === 'concert-grand') return Math.min(0.42, reverbWet * 0.42);
   if (preset === 'rich-grand') return Math.min(0.45, reverbWet * 0.44);
   return reverbWet;
+}
+
+interface SalamanderMasterBus {
+  input: Tone.Gain;
+  lowShelf: BiquadFilterNode;
+  highShelf: BiquadFilterNode;
+  wetSend: GainNode;
+  wetHp: BiquadFilterNode;
+  wetLp: BiquadFilterNode;
+  reverb: Tone.Reverb;
+  update(config: AudioEngineConfig, overrides?: Partial<SalamanderConfig>): void;
+  dispose(): void;
+}
+
+/**
+ * Transparent parallel dry + warm-damped room-ambience bus for Salamander.
+ * Avoids Tone.EQ3's MultibandSplit crossover phase-cancellation notches (-17.2 dB @ 400Hz & 2.5kHz)
+ * and keeps the dry 48kHz 24-bit piano signal bit-transparent when eqLow=0 & eqHigh=0.
+ */
+function createSalamanderMasterBus(
+  masterGain: Tone.Gain,
+  config: AudioEngineConfig,
+  overrides?: Partial<SalamanderConfig>,
+): SalamanderMasterBus {
+  const ctx = Tone.getContext();
+  const resolved = resolveSalamanderConfig(overrides);
+
+  const input = new Tone.Gain(1);
+  const lowShelf = ctx.createBiquadFilter();
+  lowShelf.type = 'lowshelf';
+  lowShelf.frequency.value = 280;
+  lowShelf.gain.value = resolved.diagnosticRawBypass ? 0 : config.eqLow;
+
+  const highShelf = ctx.createBiquadFilter();
+  highShelf.type = 'highshelf';
+  highShelf.frequency.value = 3200;
+  highShelf.gain.value = resolved.diagnosticRawBypass ? 0 : config.eqHigh;
+
+  Tone.connect(input, lowShelf);
+  lowShelf.connect(highShelf);
+  Tone.connect(highShelf, masterGain);
+
+  const wetSend = ctx.createGain();
+  wetSend.gain.value = resolved.diagnosticRawBypass
+    ? 0
+    : resolveReverbWet('salamander', config.reverbWet);
+
+  const wetHp = ctx.createBiquadFilter();
+  wetHp.type = 'highpass';
+  wetHp.frequency.value = resolved.bypassRoomDamping ? 10 : 135;
+  wetHp.Q.value = 0.65;
+
+  const wetLp = ctx.createBiquadFilter();
+  wetLp.type = 'lowpass';
+  wetLp.frequency.value = resolved.bypassRoomDamping ? 22000 : 4200;
+  wetLp.Q.value = 0.65;
+
+  const reverb = new Tone.Reverb({
+    decay: resolved.roomDecaySec,
+    preDelay: resolved.roomPreDelaySec,
+    wet: 1.0,
+  }).connect(masterGain);
+
+  Tone.connect(input, wetSend);
+  wetSend.connect(wetHp);
+  wetHp.connect(wetLp);
+  Tone.connect(wetLp, reverb);
+
+  return {
+    input,
+    lowShelf,
+    highShelf,
+    wetSend,
+    wetHp,
+    wetLp,
+    reverb,
+    update(nextConfig: AudioEngineConfig, nextOverrides?: Partial<SalamanderConfig>) {
+      const cfg = resolveSalamanderConfig(nextOverrides);
+      const raw = cfg.diagnosticRawBypass;
+      lowShelf.gain.value = raw ? 0 : nextConfig.eqLow;
+      highShelf.gain.value = raw ? 0 : nextConfig.eqHigh;
+      wetSend.gain.value = raw
+        ? 0
+        : Math.min(cfg.roomAmbienceMaxWet, nextConfig.reverbWet * cfg.roomAmbienceScale);
+      wetHp.frequency.value = cfg.bypassRoomDamping ? 10 : 135;
+      wetLp.frequency.value = cfg.bypassRoomDamping ? 22000 : 4200;
+    },
+    dispose() {
+      try {
+        lowShelf.disconnect();
+        highShelf.disconnect();
+        wetSend.disconnect();
+        wetHp.disconnect();
+        wetLp.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      reverb.dispose();
+      input.dispose();
+    },
+  };
 }
 
 function createSynthForPreset(
@@ -184,13 +305,18 @@ export class PianoAudioEngine {
   private synth: Tone.PolySynth | null = null;
   private eq: Tone.EQ3 | null = null;
   private reverb: Tone.Reverb | null = null;
+  private salamanderBus: SalamanderMasterBus | null = null;
   private gain: Tone.Gain | null = null;
   private masterSafeComp: Tone.Compressor | null = null;
   private masterSoftCeiling: Tone.WaveShaper | null = null;
   private referencePeakGuard: Tone.WaveShaper | null = null;
-  private masterRoutingMode: 'direct' | 'rich-protected' | 'reference-guard' = 'direct';
-  private currentPreset: AudioEngineConfig['preset'] = 'rich-grand';
+  private salamanderPeakGuard: Tone.WaveShaper | null = null;
+  private masterRoutingMode: 'direct' | 'rich-protected' | 'reference-guard' | 'salamander-guard' =
+    'direct';
+  private currentPreset: AudioEngineConfig['preset'] = 'salamander';
   private referenceOverrides: Partial<ReferenceGrandConfig> | undefined = undefined;
+  private salamanderOverrides: Partial<SalamanderConfig> | undefined = undefined;
+  private lastAppliedConfig: AudioEngineConfig | null = null;
   private initialized = false;
   private startPromise: Promise<void> | null = null;
 
@@ -222,6 +348,7 @@ export class PianoAudioEngine {
   private metronomeGain: GainNode | null = null;
 
   async ensureStarted(config: AudioEngineConfig): Promise<void> {
+    this.lastAppliedConfig = config;
     if (this.initialized) {
       this.applyConfig(config);
       if (isGrandPreset(config.preset)) {
@@ -232,11 +359,17 @@ export class PianoAudioEngine {
     if (this.startPromise) {
       await this.startPromise;
       this.applyConfig(config);
+      if (isGrandPreset(config.preset)) {
+        await this.upgradeGrandSamplesIfNeeded();
+      }
       return;
     }
 
     this.startPromise = (async () => {
-      const samplePrep = prepareSamplesForPreset(config.preset);
+      const samplePrep =
+        config.preset === 'salamander' && this.activeNotes.length > 0
+          ? prepareSalamanderSamplesForNotes(this.activeNotes)
+          : prepareSamplesForPreset(config.preset);
       await Tone.start();
       await samplePrep;
       if (this.initialized) return;
@@ -259,15 +392,25 @@ export class PianoAudioEngine {
       this.referencePeakGuard.oversample = '2x';
       this.referencePeakGuard.toDestination();
 
+      this.salamanderPeakGuard = new Tone.WaveShaper(
+        createTransparentPeakGuardCurve(
+          DEFAULT_SALAMANDER_CONFIG.peakGuardKnee,
+          DEFAULT_SALAMANDER_CONFIG.peakGuardCeiling,
+          4097,
+        ),
+      );
+      this.salamanderPeakGuard.oversample = '2x';
+      this.salamanderPeakGuard.toDestination();
+
       this.syncMasterOutputRouting(config.preset);
 
       this.reverb = new Tone.Reverb({
         decay:
-          config.preset === 'reference-grand' || config.preset === 'salamander'
+          config.preset === 'reference-grand'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomDecaySec
             : 1.15,
         preDelay:
-          config.preset === 'reference-grand' || config.preset === 'salamander'
+          config.preset === 'reference-grand'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomPreDelaySec
             : 0.012,
         wet: resolveReverbWet(config.preset, config.reverbWet),
@@ -278,6 +421,9 @@ export class PianoAudioEngine {
         mid: 0,
         high: config.eqHigh,
       }).connect(this.reverb);
+
+      this.salamanderBus = createSalamanderMasterBus(this.gain, config, this.salamanderOverrides);
+      await this.salamanderBus.reverb.ready;
 
       this.noteReleaseSec = config.noteRelease ?? 0.38;
       this.configSustainLatch = config.sustainMode === 'always' && (config.sustainAmount ?? 0.65) > 0;
@@ -296,12 +442,15 @@ export class PianoAudioEngine {
 
   private syncMasterOutputRouting(preset: AudioEngineConfig['preset']): void {
     if (!this.gain) return;
-    const nextMode: 'direct' | 'rich-protected' | 'reference-guard' =
+    const salCfg = resolveSalamanderConfig(this.salamanderOverrides);
+    const nextMode: 'direct' | 'rich-protected' | 'reference-guard' | 'salamander-guard' =
       preset === 'rich-grand'
         ? 'rich-protected'
-        : preset === 'reference-grand' || preset === 'salamander'
+        : preset === 'reference-grand'
           ? 'reference-guard'
-          : 'direct';
+          : preset === 'salamander' && !salCfg.bypassPeakGuard && !salCfg.diagnosticRawBypass
+            ? 'salamander-guard'
+            : 'direct';
     if (this.masterRoutingMode === nextMode && this.initialized) return;
 
     this.gain.disconnect();
@@ -309,6 +458,8 @@ export class PianoAudioEngine {
       this.gain.connect(this.masterSafeComp);
     } else if (nextMode === 'reference-guard' && this.referencePeakGuard) {
       this.gain.connect(this.referencePeakGuard);
+    } else if (nextMode === 'salamander-guard' && this.salamanderPeakGuard) {
+      this.gain.connect(this.salamanderPeakGuard);
     } else {
       this.gain.toDestination();
     }
@@ -348,10 +499,42 @@ export class PianoAudioEngine {
     }
   }
 
+  getSalamanderDiagnostics(): SalamanderDiagnostics | null {
+    if (this.grandPiano instanceof SalamanderGrandInstrument) {
+      return this.grandPiano.getDiagnostics();
+    }
+    return null;
+  }
+
+  setSalamanderOverrides(overrides: Partial<SalamanderConfig> | undefined): void {
+    this.salamanderOverrides = overrides;
+    if (this.grandPiano instanceof SalamanderGrandInstrument) {
+      this.grandPiano.updateConfig({ ...overrides, bypassPeakGuard: true });
+    }
+    if (this.salamanderBus && this.lastAppliedConfig) {
+      this.salamanderBus.update(this.lastAppliedConfig, overrides);
+    }
+    this.syncMasterOutputRouting(this.currentPreset);
+  }
+
+  playSalamanderRawDiagnostic(
+    midi: number,
+    velocity = 0.55,
+    preserveOriginalPitch = false,
+  ): { sample: string; pitchRatio: number; usedSample: boolean } | null {
+    if (this.grandPiano instanceof SalamanderGrandInstrument) {
+      return this.grandPiano.playRawSample(midi, velocity, Tone.now(), preserveOriginalPitch);
+    }
+    return null;
+  }
+
   private async upgradeGrandSamplesIfNeeded(): Promise<void> {
     const targetPreset = this.currentPreset;
     if (!isGrandPreset(targetPreset)) return;
-    const loaded = await prepareSamplesForPreset(targetPreset);
+    const loaded =
+      targetPreset === 'salamander' && this.activeNotes.length > 0
+        ? await prepareSalamanderSamplesForNotes(this.activeNotes)
+        : await prepareSamplesForPreset(targetPreset);
     if (
       loaded &&
       this.initialized &&
@@ -380,7 +563,10 @@ export class PianoAudioEngine {
     this.currentPreset = preset;
     this.syncMasterOutputRouting(preset);
     if (preset === 'salamander') {
-      this.grandPiano = new SalamanderGrandInstrument(this.eq);
+      const target = this.salamanderBus?.input ?? this.eq;
+      this.grandPiano = new SalamanderGrandInstrument(target, {
+        configOverrides: { ...this.salamanderOverrides, bypassPeakGuard: true },
+      });
       this.grandPiano.setNoteRelease(this.noteReleaseSec);
       this.grandPiano.setSustain(this.sustainDown);
       this.synth = null;
@@ -424,6 +610,7 @@ export class PianoAudioEngine {
   }
 
   applyConfig(config: AudioEngineConfig): void {
+    this.lastAppliedConfig = config;
     this.playbackRate = config.playbackRate;
     this.noteReleaseSec = config.noteRelease ?? 0.38;
     this.configSustainLatch = config.sustainMode === 'always' && (config.sustainAmount ?? 0.65) > 0;
@@ -439,7 +626,12 @@ export class PianoAudioEngine {
     }
 
     if (this.gain) {
-      this.gain.gain.rampTo(config.masterVolume, 0.04);
+      const salRaw =
+        config.preset === 'salamander' && this.salamanderOverrides?.diagnosticRawBypass;
+      this.gain.gain.rampTo(salRaw ? 1.0 : config.masterVolume, 0.04);
+    }
+    if (this.salamanderBus && config.preset === 'salamander') {
+      this.salamanderBus.update(config, this.salamanderOverrides);
     }
     if (this.reverb) {
       this.reverb.wet.value = resolveReverbWet(config.preset, config.reverbWet);
@@ -797,16 +989,20 @@ export class PianoAudioEngine {
     this.metronomeGain = null;
     this.eq?.dispose();
     this.reverb?.dispose();
+    this.salamanderBus?.dispose();
     this.gain?.dispose();
     this.masterSafeComp?.dispose();
     this.masterSoftCeiling?.dispose();
     this.referencePeakGuard?.dispose();
+    this.salamanderPeakGuard?.dispose();
     this.eq = null;
     this.reverb = null;
+    this.salamanderBus = null;
     this.gain = null;
     this.masterSafeComp = null;
     this.masterSoftCeiling = null;
     this.referencePeakGuard = null;
+    this.salamanderPeakGuard = null;
     this.masterRoutingMode = 'direct';
     this.initialized = false;
     this.startPromise = null;
@@ -834,6 +1030,7 @@ export interface RenderMidiAudioOptions {
   normalizePeak?: boolean;
   preventClipping?: boolean;
   sampleBasePath?: string;
+  salamanderOverrides?: Partial<SalamanderConfig>;
 }
 
 export interface RenderedMasterAudio {
@@ -955,7 +1152,10 @@ export async function renderMidiMasterAudio(
           : await prepareSamplesForPreset(config.preset, options?.sampleBasePath);
       usedStudioSamples = samplesLoaded && isGrandPreset(config.preset);
 
-      const gain = new Tone.Gain(config.masterVolume);
+      const salCfg = resolveSalamanderConfig(options?.salamanderOverrides);
+      const gain = new Tone.Gain(
+        config.preset === 'salamander' && salCfg.diagnosticRawBypass ? 1.0 : config.masterVolume,
+      );
       if (config.preset === 'rich-grand') {
         const ceiling = new Tone.WaveShaper(createSoftCeilingCurve(0.64, 0.94, 4097));
         ceiling.oversample = '2x';
@@ -968,8 +1168,19 @@ export async function renderMidiMasterAudio(
         }).connect(ceiling);
         ceiling.toDestination();
         gain.connect(comp);
-      } else if (config.preset === 'reference-grand' || config.preset === 'salamander') {
+      } else if (config.preset === 'reference-grand') {
         const guard = new Tone.WaveShaper(createTransparentPeakGuardCurve(0.88, 0.975, 4097));
+        guard.oversample = '2x';
+        guard.toDestination();
+        gain.connect(guard);
+      } else if (
+        config.preset === 'salamander' &&
+        !salCfg.bypassPeakGuard &&
+        !salCfg.diagnosticRawBypass
+      ) {
+        const guard = new Tone.WaveShaper(
+          createTransparentPeakGuardCurve(salCfg.peakGuardKnee, salCfg.peakGuardCeiling, 4097),
+        );
         guard.oversample = '2x';
         guard.toDestination();
         gain.connect(guard);
@@ -977,13 +1188,52 @@ export async function renderMidiMasterAudio(
         gain.toDestination();
       }
 
+      if (config.preset === 'salamander') {
+        const salBus = createSalamanderMasterBus(gain, config, options?.salamanderOverrides);
+        await salBus.reverb.generate();
+        const maxPoly = options?.maxPolyphony ?? DEFAULT_REFERENCE_GRAND_CONFIG.offlineMaxPolyphony;
+        const grand = new SalamanderGrandInstrument(salBus.input, {
+          maxPolyphony: maxPoly,
+          basePath: options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
+          configOverrides: { ...options?.salamanderOverrides, bypassPeakGuard: true },
+        });
+        grand.setNoteRelease(config.noteRelease ?? 0.38);
+
+        for (const tr of midi.tracks) {
+          const curve = buildTrackGainAutomation(tr, midi.tracks);
+          if (curve.length > 1 || (curve[0] && Math.abs(curve[0].gain - 1) > 1e-4)) {
+            grand.setTrackGainSchedule(tr.index, curve, startTime, rate);
+          }
+        }
+
+        for (const note of audibleNotes) {
+          const effectiveDur = note.audioDuration ?? note.duration;
+          const noteEnd = note.time + effectiveDur;
+          const relSongTime = Math.max(0, note.time - startTime);
+          const relAudioTime = relSongTime / rate;
+          if (relAudioTime >= renderDuration) continue;
+          const remainingSongDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
+          const durAudio = Math.max(
+            0.04,
+            Math.min(remainingSongDur / rate, renderDuration - relAudioTime),
+          );
+          grand.triggerAttackRelease(note.midi, durAudio, relAudioTime, note.velocity, {
+            softPedal: note.softPedal,
+            releaseScale: note.pedalReleaseScale,
+            panOffset: note.panOffset,
+            trackIndex: note.trackIndex,
+          });
+        }
+        return;
+      }
+
       const reverb = new Tone.Reverb({
         decay:
-          config.preset === 'reference-grand' || config.preset === 'salamander'
+          config.preset === 'reference-grand'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomDecaySec
             : 1.25,
         preDelay:
-          config.preset === 'reference-grand' || config.preset === 'salamander'
+          config.preset === 'reference-grand'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomPreDelaySec
             : 0.012,
         wet: resolveReverbWet(config.preset, config.reverbWet),
@@ -994,20 +1244,15 @@ export async function renderMidiMasterAudio(
       if (isGrandPreset(config.preset)) {
         const maxPoly =
           options?.maxPolyphony ??
-          (config.preset === 'reference-grand' || config.preset === 'salamander'
+          (config.preset === 'reference-grand'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.offlineMaxPolyphony
             : 192);
         const grand =
-          config.preset === 'salamander'
-            ? new SalamanderGrandInstrument(eq, {
-                maxPolyphony: maxPoly,
-                basePath: options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
-              })
-            : config.preset === 'reference-grand'
-              ? new ReferenceGrandInstrument(eq, { maxPolyphony: maxPoly })
-              : config.preset === 'rich-grand'
-                ? new RichGrandInstrument(eq, { maxPolyphony: maxPoly })
-                : new ConcertGrandInstrument(eq, { maxPolyphony: maxPoly });
+          config.preset === 'reference-grand'
+            ? new ReferenceGrandInstrument(eq, { maxPolyphony: maxPoly })
+            : config.preset === 'rich-grand'
+              ? new RichGrandInstrument(eq, { maxPolyphony: maxPoly })
+              : new ConcertGrandInstrument(eq, { maxPolyphony: maxPoly });
         grand.setNoteRelease(config.noteRelease ?? 0.38);
 
         for (const tr of midi.tracks) {

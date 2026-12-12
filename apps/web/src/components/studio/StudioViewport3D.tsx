@@ -296,8 +296,8 @@ export function StudioViewport3D({
 
   const handleTogglePlay = async () => {
     if (!project) return;
-    await audioEngine.ensureStarted(project.scene.audio);
     if (isPlaying) {
+      await audioEngine.ensureStarted(project.scene.audio);
       const pausedAt = audioEngine.pausePlayback();
       songTimeRef.current = pausedAt;
       setPlayheadSec(pausedAt);
@@ -307,6 +307,8 @@ export function StudioViewport3D({
         sustainMode: project.scene.audio.sustainMode,
         sustainAmount: project.scene.audio.sustainAmount,
       });
+      audioEngine.setActiveNotes(idx.audioNotes);
+      await audioEngine.ensureStarted(project.scene.audio);
       const startAt = songTimeRef.current >= project.duration ? 0 : songTimeRef.current;
       songTimeRef.current = startAt;
       audioEngine.startPlayback(idx.audioNotes, startAt, project.scene.audio.playbackRate);

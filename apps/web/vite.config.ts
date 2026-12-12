@@ -1,7 +1,84 @@
-import { resolve } from 'node:path';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { extname, resolve, sep } from 'node:path';
 import { sentryVitePlugin } from '@sentry/bundler-plugins/vite';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+/**
+ * Serves files under `public/samples/` with full percent-decoding (e.g. `%23` -> `#`
+ * for SFZ sample names like `D#1v8.wav` and `F#4v12.wav`) so Vite's dev/preview
+ * static middleware never falls through to SPA `index.html`.
+ */
+function publicSamplesDecodePlugin(): Plugin {
+  const samplesRoot = resolve(__dirname, 'public', 'samples');
+  const mimeByExt: Record<string, string> = {
+    '.wav': 'audio/wav',
+    '.mp3': 'audio/mpeg',
+    '.flac': 'audio/flac',
+    '.ogg': 'audio/ogg',
+    '.sfz': 'text/plain; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
+  };
+
+  const handleRequest = (
+    req: { url?: string; method?: string },
+    res: {
+      statusCode: number;
+      setHeader(name: string, value: string | number): void;
+      end(chunk?: string): void;
+    },
+    next: () => void,
+  ) => {
+    const rawUrl = req.url?.split('?')[0];
+    if (!rawUrl || !rawUrl.startsWith('/samples/')) {
+      next();
+      return;
+    }
+
+    let decodedRel: string;
+    try {
+      decodedRel = decodeURIComponent(rawUrl.slice('/samples/'.length));
+    } catch {
+      next();
+      return;
+    }
+
+    const absPath = resolve(samplesRoot, decodedRel);
+    if (absPath !== samplesRoot && !absPath.startsWith(samplesRoot + sep)) {
+      res.statusCode = 403;
+      res.end('Forbidden');
+      return;
+    }
+
+    if (!existsSync(absPath) || !statSync(absPath).isFile()) {
+      next();
+      return;
+    }
+
+    const stat = statSync(absPath);
+    const contentType = mimeByExt[extname(absPath).toLowerCase()] ?? 'application/octet-stream';
+    res.statusCode = 200;
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Length', stat.size);
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    createReadStream(absPath).pipe(res as unknown as NodeJS.WritableStream);
+  };
+
+  return {
+    name: 'noteloo-public-samples-decode',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => handleRequest(req, res, next));
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use((req, res, next) => handleRequest(req, res, next));
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const webEnv = loadEnv(mode, __dirname, '');
@@ -23,6 +100,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [
+      publicSamplesDecodePlugin(),
       react(),
       // Sentry Vite plugin must come after all other plugins
       ...(uploadSourcemaps
