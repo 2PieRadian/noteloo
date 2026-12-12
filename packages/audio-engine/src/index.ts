@@ -30,6 +30,15 @@ import {
   type ReferenceGrandConfig,
 } from './referenceGrandConfig.js';
 import { createTransparentPeakGuardCurve } from './referenceGrandDsp.js';
+import {
+  DEFAULT_SALAMANDER_BASE_PATH,
+  SalamanderGrandInstrument,
+  getSalamanderSampleStatus,
+  prepareSalamanderSamples,
+  prepareSalamanderSamplesForNotes,
+  preloadSalamanderSamples,
+  type SalamanderDiagnostics,
+} from './salamanderGrand.js';
 
 export {
   CONCERT_GRAND_ANCHOR_MIDIS,
@@ -72,16 +81,43 @@ export {
   type ReferenceGrandDiagnostics,
   type ReferenceGrandSampleStatus,
 } from './referenceGrand.js';
+export {
+  DEFAULT_SALAMANDER_BASE_PATH,
+  SalamanderGrandInstrument,
+  ensureSalamanderSfzBank,
+  getLoadedSalamanderSfzBank,
+  getSalamanderSampleStatus,
+  prepareSalamanderSamples,
+  prepareSalamanderSamplesForNotes,
+  preloadSalamanderSamples,
+  type SalamanderDiagnostics,
+} from './salamanderGrand.js';
+export {
+  SALAMANDER_STARTER_LAYER,
+  buildDefaultSalamanderSfzBank,
+  encodeSampleSubpath,
+  parseSalamanderSfz,
+  resolveSalamanderNoteRegion,
+  resolveSalamanderReleaseRegions,
+  velocity01ToMidi127,
+  type SalamanderNoteRegion,
+  type SalamanderPedalRegion,
+  type SalamanderReleaseRegion,
+  type SalamanderSfzBank,
+} from './salamanderSfz.js';
 
 export function midiNumberToFrequency(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-type GrandPreset = 'concert-grand' | 'rich-grand' | 'reference-grand';
+type GrandPreset = 'salamander' | 'concert-grand' | 'rich-grand' | 'reference-grand';
 
 function isGrandPreset(preset: AudioEngineConfig['preset']): preset is GrandPreset {
   return (
-    preset === 'concert-grand' || preset === 'rich-grand' || preset === 'reference-grand'
+    preset === 'salamander' ||
+    preset === 'concert-grand' ||
+    preset === 'rich-grand' ||
+    preset === 'reference-grand'
   );
 }
 
@@ -89,6 +125,7 @@ function prepareSamplesForPreset(
   preset: AudioEngineConfig['preset'],
   basePath?: string,
 ): Promise<boolean> {
+  if (preset === 'salamander') return prepareSalamanderSamples(basePath);
   if (preset === 'reference-grand') return prepareReferenceGrandSamples(basePath);
   if (preset === 'rich-grand') return prepareRichGrandSamples(basePath);
   if (preset === 'concert-grand') return prepareConcertGrandSamples(basePath);
@@ -96,7 +133,7 @@ function prepareSamplesForPreset(
 }
 
 function resolveReverbWet(preset: AudioEngineConfig['preset'], reverbWet: number): number {
-  if (preset === 'reference-grand') {
+  if (preset === 'salamander' || preset === 'reference-grand') {
     return Math.min(
       DEFAULT_REFERENCE_GRAND_CONFIG.roomAmbienceMaxWet,
       reverbWet * DEFAULT_REFERENCE_GRAND_CONFIG.roomAmbienceScale,
@@ -142,6 +179,7 @@ export class PianoAudioEngine {
     | ConcertGrandInstrument
     | RichGrandInstrument
     | ReferenceGrandInstrument
+    | SalamanderGrandInstrument
     | null = null;
   private synth: Tone.PolySynth | null = null;
   private eq: Tone.EQ3 | null = null;
@@ -225,11 +263,11 @@ export class PianoAudioEngine {
 
       this.reverb = new Tone.Reverb({
         decay:
-          config.preset === 'reference-grand'
+          config.preset === 'reference-grand' || config.preset === 'salamander'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomDecaySec
             : 1.15,
         preDelay:
-          config.preset === 'reference-grand'
+          config.preset === 'reference-grand' || config.preset === 'salamander'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomPreDelaySec
             : 0.012,
         wet: resolveReverbWet(config.preset, config.reverbWet),
@@ -261,7 +299,7 @@ export class PianoAudioEngine {
     const nextMode: 'direct' | 'rich-protected' | 'reference-guard' =
       preset === 'rich-grand'
         ? 'rich-protected'
-        : preset === 'reference-grand'
+        : preset === 'reference-grand' || preset === 'salamander'
           ? 'reference-guard'
           : 'direct';
     if (this.masterRoutingMode === nextMode && this.initialized) return;
@@ -278,11 +316,20 @@ export class PianoAudioEngine {
   }
 
   getSampleBankStatus(): { status: ReferenceGrandSampleStatus; reason: string | null } {
+    if (this.grandPiano instanceof SalamanderGrandInstrument) {
+      return {
+        status: this.grandPiano.sampleBankStatus,
+        reason: this.grandPiano.sampleFallbackReason,
+      };
+    }
     if (this.grandPiano instanceof ReferenceGrandInstrument) {
       return {
         status: this.grandPiano.sampleBankStatus,
         reason: this.grandPiano.sampleFallbackReason,
       };
+    }
+    if (this.currentPreset === 'salamander') {
+      return getSalamanderSampleStatus();
     }
     return getReferenceGrandSampleStatus();
   }
@@ -332,7 +379,12 @@ export class PianoAudioEngine {
     if (!this.eq) return;
     this.currentPreset = preset;
     this.syncMasterOutputRouting(preset);
-    if (preset === 'reference-grand') {
+    if (preset === 'salamander') {
+      this.grandPiano = new SalamanderGrandInstrument(this.eq);
+      this.grandPiano.setNoteRelease(this.noteReleaseSec);
+      this.grandPiano.setSustain(this.sustainDown);
+      this.synth = null;
+    } else if (preset === 'reference-grand') {
       this.grandPiano = new ReferenceGrandInstrument(this.eq, {
         configOverrides: this.referenceOverrides,
       });
@@ -376,7 +428,9 @@ export class PianoAudioEngine {
     this.noteReleaseSec = config.noteRelease ?? 0.38;
     this.configSustainLatch = config.sustainMode === 'always' && (config.sustainAmount ?? 0.65) > 0;
     if (!this.initialized) {
-      if (config.preset === 'reference-grand') {
+      if (config.preset === 'salamander') {
+        preloadSalamanderSamples();
+      } else if (config.preset === 'reference-grand') {
         preloadReferenceGrandSamples();
       } else if (isGrandPreset(config.preset)) {
         preloadConcertGrandSamples();
@@ -410,6 +464,9 @@ export class PianoAudioEngine {
 
   setActiveNotes(notes: AudioPlayableNote[]): void {
     this.activeNotes = notes;
+    if (this.currentPreset === 'salamander' && notes.length > 0) {
+      void prepareSalamanderSamplesForNotes(notes);
+    }
     if (this.isPlaying) {
       const resumeFrom = Math.max(this.getCurrentSongTime(), this.lastScheduledSongTime + 1e-4);
       this.scheduledNextIndex = this.findStartIndex(notes, resumeFrom);
@@ -581,6 +638,9 @@ export class PianoAudioEngine {
 
   startPlayback(notes: AudioPlayableNote[], startSongTime: number, playbackRate: number): void {
     this.activeNotes = notes;
+    if (this.currentPreset === 'salamander' && notes.length > 0) {
+      void prepareSalamanderSamplesForNotes(notes);
+    }
     this.playbackRate = playbackRate;
     this.anchorSongTime = startSongTime;
     this.anchorAudioTime = Tone.getContext().currentTime;
@@ -886,7 +946,13 @@ export async function renderMidiMasterAudio(
 
   const toneBuf = await Tone.Offline(
     async () => {
-      const samplesLoaded = await prepareSamplesForPreset(config.preset, options?.sampleBasePath);
+      const samplesLoaded =
+        config.preset === 'salamander'
+          ? await prepareSalamanderSamplesForNotes(
+              audibleNotes,
+              options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
+            )
+          : await prepareSamplesForPreset(config.preset, options?.sampleBasePath);
       usedStudioSamples = samplesLoaded && isGrandPreset(config.preset);
 
       const gain = new Tone.Gain(config.masterVolume);
@@ -902,7 +968,7 @@ export async function renderMidiMasterAudio(
         }).connect(ceiling);
         ceiling.toDestination();
         gain.connect(comp);
-      } else if (config.preset === 'reference-grand') {
+      } else if (config.preset === 'reference-grand' || config.preset === 'salamander') {
         const guard = new Tone.WaveShaper(createTransparentPeakGuardCurve(0.88, 0.975, 4097));
         guard.oversample = '2x';
         guard.toDestination();
@@ -913,11 +979,11 @@ export async function renderMidiMasterAudio(
 
       const reverb = new Tone.Reverb({
         decay:
-          config.preset === 'reference-grand'
+          config.preset === 'reference-grand' || config.preset === 'salamander'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomDecaySec
             : 1.25,
         preDelay:
-          config.preset === 'reference-grand'
+          config.preset === 'reference-grand' || config.preset === 'salamander'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomPreDelaySec
             : 0.012,
         wet: resolveReverbWet(config.preset, config.reverbWet),
@@ -928,15 +994,20 @@ export async function renderMidiMasterAudio(
       if (isGrandPreset(config.preset)) {
         const maxPoly =
           options?.maxPolyphony ??
-          (config.preset === 'reference-grand'
+          (config.preset === 'reference-grand' || config.preset === 'salamander'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.offlineMaxPolyphony
             : 192);
         const grand =
-          config.preset === 'reference-grand'
-            ? new ReferenceGrandInstrument(eq, { maxPolyphony: maxPoly })
-            : config.preset === 'rich-grand'
-              ? new RichGrandInstrument(eq, { maxPolyphony: maxPoly })
-              : new ConcertGrandInstrument(eq, { maxPolyphony: maxPoly });
+          config.preset === 'salamander'
+            ? new SalamanderGrandInstrument(eq, {
+                maxPolyphony: maxPoly,
+                basePath: options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
+              })
+            : config.preset === 'reference-grand'
+              ? new ReferenceGrandInstrument(eq, { maxPolyphony: maxPoly })
+              : config.preset === 'rich-grand'
+                ? new RichGrandInstrument(eq, { maxPolyphony: maxPoly })
+                : new ConcertGrandInstrument(eq, { maxPolyphony: maxPoly });
         grand.setNoteRelease(config.noteRelease ?? 0.38);
 
         for (const tr of midi.tracks) {

@@ -518,6 +518,7 @@ export function MidiAudioConverterPanel({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="salamander">Salamander</SelectItem>
                 <SelectItem value="reference-grand">Reference Grand Piano (Studio Natural)</SelectItem>
                 <SelectItem value="rich-grand">Rich Grand Piano (Warm Studio)</SelectItem>
                 <SelectItem value="concert-grand">Concert Grand Piano (Yamaha C5)</SelectItem>

@@ -417,6 +417,7 @@ export type SustainMode = z.infer<typeof SustainModeSchema>;
 
 export const AudioEngineConfigSchema = z.object({
   preset: z.enum([
+    'salamander',
     'concert-grand',
     'rich-grand',
     'reference-grand',
