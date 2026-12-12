@@ -57,6 +57,7 @@ import {
   resolve3DNoteZ,
   resolveNoteInstanceOpacity,
   resolvePressedKeyColor,
+  resolvePressedKeyOpacity,
   resolveStudioFallingNoteTopY,
 } from '@noteloo/visual-engine';
 import { evaluateKeyframesAtTime, useStudioStore, createBlankLocalProject } from '@noteloo/editor-core';
@@ -1177,6 +1178,36 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(beats.map((b) => b.time)).toEqual([0, 0.5, 1.25, 2.25]);
     expect(beats.map((b) => b.isDownbeat)).toEqual([true, false, false, true]);
     expect(beats.map((b) => b.beatInBar)).toEqual([1, 2, 3, 1]);
+  });
+
+  it('defaults pressed-key opacity to 1 and resolves per-hand and white/black key color & opacity', () => {
+    expect(DEFAULT_SCENE_CONFIG.piano.pressedKeyColorMode).toBe('hand');
+    expect(DEFAULT_SCENE_CONFIG.piano.leftHandPressedOpacity).toBe(1);
+    expect(DEFAULT_SCENE_CONFIG.piano.rightHandPressedOpacity).toBe(1);
+    expect(DEFAULT_SCENE_CONFIG.piano.whiteKeyPressedOpacity).toBe(1);
+    expect(DEFAULT_SCENE_CONFIG.piano.blackKeyPressedOpacity).toBe(1);
+
+    expect(resolvePressedKeyOpacity({}, 'left')).toBe(1);
+    expect(resolvePressedKeyOpacity({}, 'right')).toBe(1);
+    expect(
+      resolvePressedKeyOpacity({ leftHandPressedOpacity: 0.4, rightHandPressedOpacity: 0.9 }, 'left'),
+    ).toBe(0.4);
+    expect(
+      resolvePressedKeyOpacity({ leftHandPressedOpacity: 0.4, rightHandPressedOpacity: 0.9 }, 'right'),
+    ).toBe(0.9);
+
+    const keyTypePiano = {
+      ...DEFAULT_SCENE_CONFIG.piano,
+      pressedKeyColorMode: 'key-type' as const,
+      whiteKeyPressedColor: '#22D3EE',
+      blackKeyPressedColor: '#8B5CF6',
+      whiteKeyPressedOpacity: 0.85,
+      blackKeyPressedOpacity: 0.55,
+    };
+    expect(resolvePressedKeyColor(keyTypePiano, 'left', '#EF4444', undefined, false)).toBe('#22D3EE');
+    expect(resolvePressedKeyColor(keyTypePiano, 'right', '#EF4444', undefined, true)).toBe('#8B5CF6');
+    expect(resolvePressedKeyOpacity(keyTypePiano, 'left', false)).toBe(0.85);
+    expect(resolvePressedKeyOpacity(keyTypePiano, 'right', true)).toBe(0.55);
   });
 });
 

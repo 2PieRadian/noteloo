@@ -115,7 +115,10 @@ export function compute2DKeyMetrics(keyHeight2D = 1): {
  */
 export function resolvePressedKeyColor(
   piano: Pick<PianoConfig, 'accentGlowColor'> & {
+    pressedKeyColorMode?: 'hand' | 'key-type';
     leftHandAccentGlowColor?: string;
+    whiteKeyPressedColor?: string;
+    blackKeyPressedColor?: string;
     customLeftHandPressedColor?: boolean;
     customRightHandPressedColor?: boolean;
   },
@@ -127,6 +130,11 @@ export function resolvePressedKeyColor(
   >,
   isBlack = false,
 ): string {
+  if (piano.pressedKeyColorMode === 'key-type') {
+    return isBlack
+      ? (piano.blackKeyPressedColor ?? piano.accentGlowColor)
+      : (piano.whiteKeyPressedColor ?? piano.accentGlowColor);
+  }
   const isManualCustom =
     hand === 'left'
       ? Boolean(piano.customLeftHandPressedColor)
@@ -137,6 +145,34 @@ export function resolvePressedKeyColor(
   return hand === 'left'
     ? (piano.leftHandAccentGlowColor ?? leftFallback)
     : piano.accentGlowColor;
+}
+
+/**
+ * Resolves the pressed-key highlight opacity (0..1) by hand or white/black key mode.
+ */
+export function resolvePressedKeyOpacity(
+  piano: Partial<
+    Pick<
+      PianoConfig,
+      | 'pressedKeyColorMode'
+      | 'leftHandPressedOpacity'
+      | 'rightHandPressedOpacity'
+      | 'whiteKeyPressedOpacity'
+      | 'blackKeyPressedOpacity'
+    >
+  >,
+  hand: 'left' | 'right',
+  isBlack = false,
+): number {
+  const raw =
+    piano.pressedKeyColorMode === 'key-type'
+      ? isBlack
+        ? piano.blackKeyPressedOpacity
+        : piano.whiteKeyPressedOpacity
+      : hand === 'left'
+        ? piano.leftHandPressedOpacity
+        : piano.rightHandPressedOpacity;
+  return Math.min(1, Math.max(0, raw ?? 1));
 }
 
 interface Key2DMeshEntry {
@@ -1633,7 +1669,8 @@ export class NotelooSceneRenderer {
             noteCfg,
             entry2D.isBlack,
           );
-          entry2D.material.color.set(baseColor).lerp(this.tempColor.set(activeCol), 0.78);
+          const pressedOpacity = resolvePressedKeyOpacity(pianoCfg, hand, entry2D.isBlack);
+          entry2D.material.color.set(baseColor).lerp(this.tempColor.set(activeCol), pressedOpacity);
         } else {
           entry2D.material.color.set(baseColor);
         }
@@ -1658,6 +1695,7 @@ export class NotelooSceneRenderer {
           entry.lastHand = this.activeKeyHands[i] === 1 ? 'left' : 'right';
         }
 
+        const baseColor = entry.isBlack ? pianoCfg.blackKeyColor : pianoCfg.whiteKeyColor;
         if (pianoCfg.keyPressGlow && entry.currentPress > 0.05) {
           const activeCol = resolvePressedKeyColor(
             pianoCfg,
@@ -1666,9 +1704,19 @@ export class NotelooSceneRenderer {
             noteCfg,
             entry.isBlack,
           );
+          const pressedOpacity = resolvePressedKeyOpacity(
+            pianoCfg,
+            entry.lastHand,
+            entry.isBlack,
+          );
+          entry.material.color
+            .set(baseColor)
+            .lerp(this.tempColor.set(activeCol), entry.currentPress * pressedOpacity);
           entry.material.emissive.set(activeCol);
-          entry.material.emissiveIntensity = entry.currentPress * pianoCfg.keyGlowIntensity;
+          entry.material.emissiveIntensity =
+            entry.currentPress * pianoCfg.keyGlowIntensity * pressedOpacity;
         } else {
+          entry.material.color.set(baseColor);
           entry.material.emissiveIntensity = 0;
         }
       }

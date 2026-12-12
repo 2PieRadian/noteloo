@@ -208,44 +208,131 @@ export function StudioRightPanel(): React.JSX.Element {
                   }
                 />
               </div>
-              <ColorRow
-                label="Left Hand Pressed Keys"
-                value={scene.piano.leftHandAccentGlowColor ?? '#EF4444'}
-                onChange={(v) =>
-                  updatePiano({
-                    leftHandAccentGlowColor: v,
-                    customLeftHandPressedColor: true,
-                  })
-                }
-              />
-              <ColorRow
-                label="Right Hand Pressed Keys"
-                value={scene.piano.accentGlowColor}
-                onChange={(v) =>
-                  updatePiano({
-                    accentGlowColor: v,
-                    customRightHandPressedColor: true,
-                  })
-                }
-              />
-              {(scene.piano.customLeftHandPressedColor ||
-                scene.piano.customRightHandPressedColor) && (
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-[11px] text-[#A1A1AA] hover:text-[#E4E4E7]"
-                    onClick={() =>
+              <div className="space-y-1.5">
+                <Label>Pressed Key Color &amp; Opacity</Label>
+                <Select
+                  value={scene.piano.pressedKeyColorMode ?? 'hand'}
+                  onValueChange={(v) => {
+                    const mode = v as 'hand' | 'key-type';
+                    if (mode === 'key-type') {
                       updatePiano({
-                        customLeftHandPressedColor: false,
-                        customRightHandPressedColor: false,
+                        pressedKeyColorMode: 'key-type',
+                        whiteKeyPressedColor:
+                          scene.piano.whiteKeyPressedColor ??
+                          (scene.notes.colorMode === 'solid' && scene.notes.solidSplitByKeyType
+                            ? (scene.notes.solidWhiteKeyColor ?? scene.notes.solidColor)
+                            : scene.piano.accentGlowColor),
+                        blackKeyPressedColor:
+                          scene.piano.blackKeyPressedColor ??
+                          (scene.notes.colorMode === 'solid' && scene.notes.solidSplitByKeyType
+                            ? (scene.notes.solidBlackKeyColor ?? scene.notes.solidColor)
+                            : (scene.piano.leftHandAccentGlowColor ?? scene.piano.accentGlowColor)),
+                      });
+                    } else {
+                      updatePiano({ pressedKeyColorMode: 'hand' });
+                    }
+                  }}
+                >
+                  <SelectTrigger aria-label="Pressed Key Color & Opacity Mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="hand">Left / Right Hand</SelectItem>
+                    <SelectItem value="key-type">White / Black Keys</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {(scene.piano.pressedKeyColorMode ?? 'hand') === 'key-type' ? (
+                <>
+                  <ColorRow
+                    label="White Pressed Keys"
+                    value={scene.piano.whiteKeyPressedColor ?? scene.piano.accentGlowColor}
+                    onChange={(v) => updatePiano({ whiteKeyPressedColor: v })}
+                  />
+                  <SliderRow
+                    label="White Key Opacity"
+                    value={scene.piano.whiteKeyPressedOpacity ?? 1}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    onChange={(v) => updatePiano({ whiteKeyPressedOpacity: v })}
+                  />
+                  <ColorRow
+                    label="Black Pressed Keys"
+                    value={
+                      scene.piano.blackKeyPressedColor ??
+                      scene.piano.leftHandAccentGlowColor ??
+                      scene.piano.accentGlowColor
+                    }
+                    onChange={(v) => updatePiano({ blackKeyPressedColor: v })}
+                  />
+                  <SliderRow
+                    label="Black Key Opacity"
+                    value={scene.piano.blackKeyPressedOpacity ?? 1}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    onChange={(v) => updatePiano({ blackKeyPressedOpacity: v })}
+                  />
+                </>
+              ) : (
+                <>
+                  <ColorRow
+                    label="Left Hand Pressed Keys"
+                    value={scene.piano.leftHandAccentGlowColor ?? '#EF4444'}
+                    onChange={(v) =>
+                      updatePiano({
+                        leftHandAccentGlowColor: v,
+                        customLeftHandPressedColor: true,
                       })
                     }
-                  >
-                    Sync Pressed Keys with Notes
-                  </Button>
-                </div>
+                  />
+                  <SliderRow
+                    label="Left Hand Opacity"
+                    value={scene.piano.leftHandPressedOpacity ?? 1}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    onChange={(v) => updatePiano({ leftHandPressedOpacity: v })}
+                  />
+                  <ColorRow
+                    label="Right Hand Pressed Keys"
+                    value={scene.piano.accentGlowColor}
+                    onChange={(v) =>
+                      updatePiano({
+                        accentGlowColor: v,
+                        customRightHandPressedColor: true,
+                      })
+                    }
+                  />
+                  <SliderRow
+                    label="Right Hand Opacity"
+                    value={scene.piano.rightHandPressedOpacity ?? 1}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    onChange={(v) => updatePiano({ rightHandPressedOpacity: v })}
+                  />
+                  {(scene.piano.customLeftHandPressedColor ||
+                    scene.piano.customRightHandPressedColor) && (
+                    <div className="flex justify-end">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-2 text-[11px] text-[#A1A1AA] hover:text-[#E4E4E7]"
+                        onClick={() =>
+                          updatePiano({
+                            customLeftHandPressedColor: false,
+                            customRightHandPressedColor: false,
+                          })
+                        }
+                      >
+                        Sync Pressed Keys with Notes
+                      </Button>
+                    </div>
+                  )}
+                </>
               )}
               <SliderRow
                 label="Glow Intensity"
