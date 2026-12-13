@@ -758,6 +758,28 @@ export function createRoundedNoteGeometry(cornerSegments = 8): THREE.BufferGeome
   return geo;
 }
 
+export interface CameraPose {
+  position: [number, number, number];
+  target: [number, number, number];
+  fov: number;
+}
+
+function roundPoseCoord(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+function vec3TupleClose(
+  a: readonly [number, number, number],
+  b: THREE.Vector3,
+  eps = 1e-3,
+): boolean {
+  return (
+    Math.abs(a[0] - b.x) <= eps &&
+    Math.abs(a[1] - b.y) <= eps &&
+    Math.abs(a[2] - b.z) <= eps
+  );
+}
+
 export class NotelooSceneRenderer {
   readonly scene = new THREE.Scene();
   readonly perspectiveCamera: THREE.PerspectiveCamera;
@@ -899,6 +921,14 @@ export class NotelooSceneRenderer {
   private keyEnvRenderTarget: THREE.WebGLRenderTarget | null = null;
   private onContextLostCb?: () => void;
   private onContextRestoredCb?: () => void;
+  private onUserCameraInteractCb?: () => void;
+  private onCameraPoseChangeCb?: (pose: CameraPose, committed: boolean) => void;
+  private keyframeCameraDriving = false;
+  private userInteracting = false;
+  private pendingCameraCommit = false;
+  private applyingConfig = false;
+  private lastControlsPos = new THREE.Vector3();
+  private lastControlsTarget = new THREE.Vector3();
 
   constructor(
     canvasOrOptions:
@@ -911,11 +941,15 @@ export class NotelooSceneRenderer {
       preserveDrawingBuffer?: boolean;
       onContextLost?: () => void;
       onContextRestored?: () => void;
+      onUserCameraInteract?: () => void;
+      onCameraPoseChange?: (pose: CameraPose, committed: boolean) => void;
     },
   ) {
     this.config = structuredClone(initialConfig);
     this.onContextLostCb = options?.onContextLost;
     this.onContextRestoredCb = options?.onContextRestored;
+    this.onUserCameraInteractCb = options?.onUserCameraInteract;
+    this.onCameraPoseChangeCb = options?.onCameraPoseChange;
 
     const canvas =
       'canvas' in canvasOrOptions ? canvasOrOptions.canvas : canvasOrOptions;
@@ -977,6 +1011,25 @@ export class NotelooSceneRenderer {
       this.controls.maxPolarAngle = Math.PI * 0.49;
       this.controls.minDistance = 4;
       this.controls.maxDistance = 38;
+
+      this.controls.addEventListener('start', () => {
+        this.userInteracting = true;
+        this.pendingCameraCommit = true;
+        this.keyframeCameraDriving = false;
+        this.onUserCameraInteractCb?.();
+      });
+      this.controls.addEventListener('change', () => {
+        if (!this.controls || this.keyframeCameraDriving || this.applyingConfig) return;
+        this.onCameraPoseChangeCb?.(this.getLiveCameraPose(), false);
+      });
+      this.controls.addEventListener('end', () => {
+        this.userInteracting = false;
+        this.pendingCameraCommit = true;
+        if (this.controls) {
+          this.lastControlsPos.copy(this.perspectiveCamera.position);
+          this.lastControlsTarget.copy(this.controls.target);
+        }
+      });
 
       canvas.addEventListener('webglcontextlost', this.handleContextLost, false);
       canvas.addEventListener('webglcontextrestored', this.handleContextRestored, false);
@@ -1577,22 +1630,38 @@ export class NotelooSceneRenderer {
     this.noteUniforms.uGlowIntensity.value = next.notes.glowIntensity ?? 1.0;
 
     // Camera
+    this.applyingConfig = true;
+    const active3DCam =
+      next.camera.projection === 'orthographic' ? this.orthoCamera : this.perspectiveCamera;
+    const cameraPoseChanged =
+      !vec3TupleClose(next.camera.position, active3DCam.position) ||
+      (this.controls ? !vec3TupleClose(next.camera.target, this.controls.target) : false);
+
     this.perspectiveCamera.fov = next.camera.fov;
-    this.perspectiveCamera.position.set(...next.camera.position);
-    this.perspectiveCamera.lookAt(...next.camera.target);
+    if (cameraPoseChanged) {
+      this.perspectiveCamera.position.set(...next.camera.position);
+      this.perspectiveCamera.lookAt(...next.camera.target);
+    }
     this.perspectiveCamera.updateProjectionMatrix();
 
-    this.orthoCamera.position.set(...next.camera.position);
-    this.orthoCamera.lookAt(...next.camera.target);
+    if (cameraPoseChanged) {
+      this.orthoCamera.position.set(...next.camera.position);
+      this.orthoCamera.lookAt(...next.camera.target);
+    }
     this.orthoCamera.zoom = Math.max(0.4, next.camera.orthoZoom / 36);
     this.orthoCamera.updateProjectionMatrix();
 
     if (this.controls) {
-      this.controls.target.set(...next.camera.target);
+      if (cameraPoseChanged) {
+        this.controls.target.set(...next.camera.target);
+      }
       this.controls.autoRotate = next.camera.autoOrbit;
       this.controls.autoRotateSpeed = next.camera.autoOrbitSpeed * 2;
-      this.controls.update();
+      if (cameraPoseChanged) {
+        this.controls.update();
+      }
     }
+    this.applyingConfig = false;
 
     // Lighting & Fog
     this.ambientLight.intensity = next.lighting.ambientIntensity;
@@ -1714,6 +1783,91 @@ export class NotelooSceneRenderer {
     if (this.pendingBg2DLoad) {
       await this.pendingBg2DLoad;
     }
+  }
+
+  /**
+   * Returns the active 3D camera pose directly from the live Three.js camera & OrbitControls.
+   */
+  getLiveCameraPose(): CameraPose {
+    const activeCam =
+      this.config.camera.projection === 'orthographic' ? this.orthoCamera : this.perspectiveCamera;
+    const targetVec = this.controls?.target;
+    return {
+      position: [
+        roundPoseCoord(activeCam.position.x),
+        roundPoseCoord(activeCam.position.y),
+        roundPoseCoord(activeCam.position.z),
+      ],
+      target: targetVec
+        ? [
+            roundPoseCoord(targetVec.x),
+            roundPoseCoord(targetVec.y),
+            roundPoseCoord(targetVec.z),
+          ]
+        : [...this.config.camera.target],
+      fov: roundPoseCoord(this.perspectiveCamera.fov),
+    };
+  }
+
+  /**
+   * Toggles whether keyframe evaluation owns the 3D camera instead of OrbitControls.
+   */
+  setKeyframeCameraDriving(driving: boolean): void {
+    this.keyframeCameraDriving = driving;
+  }
+
+  /**
+   * Lightweight per-frame keyframe application without rebuilding meshes or reloading textures.
+   */
+  applyKeyframeOverrides(resolved: StudioSceneConfig, driveCamera = true): void {
+    if (driveCamera) {
+      if (!this.keyframeCameraDriving && this.controls) {
+        const prevDamping = this.controls.enableDamping;
+        this.controls.enableDamping = false;
+        this.controls.update();
+        this.controls.enableDamping = prevDamping;
+      }
+      this.keyframeCameraDriving = true;
+      this.pendingCameraCommit = false;
+      this.config.camera.position = [...resolved.camera.position];
+      this.config.camera.target = [...resolved.camera.target];
+      this.config.camera.fov = resolved.camera.fov;
+
+      this.applyingConfig = true;
+      this.perspectiveCamera.fov = resolved.camera.fov;
+      this.perspectiveCamera.position.set(...resolved.camera.position);
+      this.perspectiveCamera.lookAt(...resolved.camera.target);
+      this.perspectiveCamera.updateProjectionMatrix();
+
+      this.orthoCamera.position.set(...resolved.camera.position);
+      this.orthoCamera.lookAt(...resolved.camera.target);
+      this.orthoCamera.updateProjectionMatrix();
+
+      if (this.controls) {
+        this.controls.target.set(...resolved.camera.target);
+      }
+      this.applyingConfig = false;
+    }
+
+    this.keyLight.intensity = resolved.lighting.keyLightIntensity;
+    this.rimLight.intensity = resolved.lighting.rimLightIntensity;
+    this.config.notes.fallSpeed = resolved.notes.fallSpeed;
+    this.config.notes.glowIntensity = resolved.notes.glowIntensity;
+    this.noteUniforms.uGlowIntensity.value = resolved.notes.glowIntensity ?? 1.0;
+
+    if (this.config.piano.keyHeight2D !== resolved.piano.keyHeight2D) {
+      this.config.piano.keyHeight2D = resolved.piano.keyHeight2D;
+      this.update2DPianoScale();
+    }
+
+    this.bg2DUniforms.uBgOpacity.value = Math.min(
+      1,
+      Math.max(0, resolved.environment.background2DOpacity ?? 1),
+    );
+    this.bg2DUniforms.uImageOpacity.value = Math.min(
+      1,
+      Math.max(0, resolved.environment.background2DImageOpacity ?? 1),
+    );
   }
 
   resize(width: number, height: number): void {
@@ -2296,8 +2450,20 @@ export class NotelooSceneRenderer {
     this.rippleMesh.instanceMatrix.needsUpdate = true;
     if (this.rippleMesh.instanceColor) this.rippleMesh.instanceColor.needsUpdate = true;
 
-    if (this.controls && !is2D) {
+    if (this.controls && !is2D && !this.keyframeCameraDriving) {
       this.controls.update();
+      if (!this.userInteracting && this.pendingCameraCommit) {
+        const posDeltaSq = this.perspectiveCamera.position.distanceToSquared(this.lastControlsPos);
+        const targetDeltaSq = this.controls.target.distanceToSquared(this.lastControlsTarget);
+        if (posDeltaSq < 1e-6 && targetDeltaSq < 1e-6) {
+          this.pendingCameraCommit = false;
+          this.onCameraPoseChangeCb?.(this.getLiveCameraPose(), true);
+        } else {
+          this.lastControlsPos.copy(this.perspectiveCamera.position);
+          this.lastControlsTarget.copy(this.controls.target);
+          this.onCameraPoseChangeCb?.(this.getLiveCameraPose(), false);
+        }
+      }
     }
 
     const activeCamera =

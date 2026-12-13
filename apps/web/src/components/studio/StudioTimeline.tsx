@@ -74,6 +74,7 @@ export function StudioTimeline({
   const metronomeEnabled = useStudioStore((s) => s.metronomeEnabled);
   const bottomPanelOpen = useStudioStore((s) => s.bottomPanelOpen);
   const timelineZoom = useStudioStore((s) => s.timelineZoom);
+  const liveCameraPose = useStudioStore((s) => s.liveCameraPose);
   const setPlaying = useStudioStore((s) => s.setPlaying);
   const toggleMetronome = useStudioStore((s) => s.toggleMetronome);
   const setPlayheadSec = useStudioStore((s) => s.setPlayheadSec);
@@ -81,13 +82,29 @@ export function StudioTimeline({
   const setTimelineZoom = useStudioStore((s) => s.setTimelineZoom);
   const setLoop = useStudioStore((s) => s.setLoop);
   const updateAudio = useStudioStore((s) => s.updateAudio);
-  const addKeyframe = useStudioStore((s) => s.addKeyframe);
-  const removeKeyframe = useStudioStore((s) => s.removeKeyframe);
+  const addKeyframes = useStudioStore((s) => s.addKeyframes);
+  const removeKeyframes = useStudioStore((s) => s.removeKeyframes);
 
   const energyPeaks = useMemo(
     () => computeMidiEnergyPeaks(project?.midi ?? null, 120),
     [project?.midi],
   );
+
+  const keyframeGroups = useMemo(() => {
+    const kfs = project?.keyframes ?? [];
+    const byTime = new Map<string, { time: number; ids: string[]; properties: string[] }>();
+    for (const kf of kfs) {
+      const key = kf.time.toFixed(2);
+      const existing = byTime.get(key);
+      if (existing) {
+        existing.ids.push(kf.id);
+        existing.properties.push(kf.property);
+      } else {
+        byTime.set(key, { time: kf.time, ids: [kf.id], properties: [kf.property] });
+      }
+    }
+    return Array.from(byTime.values());
+  }, [project?.keyframes]);
 
   const duration = Math.max(10, project?.duration ?? 10);
   const clampedSec = Math.min(duration, Math.max(0, currentSecDisplay));
@@ -199,14 +216,39 @@ export function StudioTimeline({
   };
 
   const handleAddCameraKeyframe = () => {
-    addKeyframe({
-      time: Number(currentSecDisplay.toFixed(2)),
-      property: 'camera.position',
-      value: [...project.scene.camera.position],
-      easing: 'ease-in-out',
-    });
+    const anchorSec = Number(
+      Math.min(
+        duration,
+        Math.max(0, isPlaying ? currentSecDisplay : useStudioStore.getState().playheadSec),
+      ).toFixed(2),
+    );
+    const pose = liveCameraPose ?? {
+      position: project.scene.camera.position,
+      target: project.scene.camera.target,
+      fov: project.scene.camera.fov,
+    };
+    addKeyframes([
+      {
+        time: anchorSec,
+        property: 'camera.position',
+        value: [...pose.position],
+        easing: 'ease-in-out',
+      },
+      {
+        time: anchorSec,
+        property: 'camera.target',
+        value: [...pose.target],
+        easing: 'ease-in-out',
+      },
+      {
+        time: anchorSec,
+        property: 'camera.fov',
+        value: pose.fov,
+        easing: 'ease-in-out',
+      },
+    ]);
     notifyToast('Camera keyframe added', {
-      description: `Anchored at ${formatTimecode(currentSecDisplay)}`,
+      description: `Anchored at ${formatTimecode(anchorSec)}`,
       variant: 'success',
     });
   };
@@ -498,21 +540,25 @@ export function StudioTimeline({
                   </span>
                 ))}
                 {/* Keyframe Diamonds */}
-                {project.keyframes.map((kf) => (
-                  <button
-                    key={kf.id}
-                    type="button"
-                    title={`${kf.property} @ ${kf.time}s (click to remove)`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeKeyframe(kf.id);
-                    }}
-                    className="absolute bottom-0.5 -translate-x-1/2 text-[#22D3EE] hover:text-[#EF4444]"
-                    style={{ left: `${(kf.time / duration) * 100}%` }}
-                  >
-                    <Diamond className="h-3 w-3 fill-current" />
-                  </button>
-                ))}
+                {keyframeGroups.map((group) => {
+                  const isCameraOnly = group.properties.every((p) => p.startsWith('camera.'));
+                  const label = isCameraOnly ? 'Camera' : group.properties.join(', ');
+                  return (
+                    <button
+                      key={`${group.time.toFixed(2)}-${group.ids[0]}`}
+                      type="button"
+                      title={`${label} @ ${formatTimecode(group.time)} (click to remove)`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeKeyframes(group.ids);
+                      }}
+                      className="absolute bottom-0.5 -translate-x-1/2 text-[#22D3EE] hover:text-[#EF4444]"
+                      style={{ left: `${(group.time / duration) * 100}%` }}
+                    >
+                      <Diamond className="h-3 w-3 fill-current" />
+                    </button>
+                  );
+                })}
               </div>
             </div>
 

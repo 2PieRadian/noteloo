@@ -30,6 +30,7 @@ import {
   type ReferenceGrandConfig,
 } from './referenceGrandConfig.js';
 import { createTransparentPeakGuardCurve } from './referenceGrandDsp.js';
+import { buildMetronomeAudioBufferBank } from './metronomeSynth.js';
 import {
   DEFAULT_SALAMANDER_CONFIG,
   RAW_BYPASS_SALAMANDER_CONFIG,
@@ -119,6 +120,13 @@ export {
   type SalamanderReleaseRegion,
   type SalamanderSfzBank,
 } from './salamanderSfz.js';
+export {
+  METRONOME_BUFFER_DURATION_SEC,
+  METRONOME_VARIANTS_PER_BEAT,
+  buildMetronomeAudioBufferBank,
+  synthesizeMetronomeHit,
+  type SynthesizedMetronomeHit,
+} from './metronomeSynth.js';
 
 export function midiNumberToFrequency(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -341,11 +349,20 @@ export class PianoAudioEngine {
   private visibilityListener: (() => void) | null = null;
   private playbackTickHandler: ((songTime: number) => void) | null = null;
 
-  // Tempo-synced metronome
+  // Tempo-synced acoustic studio metronome
   private metronomeEnabled = false;
   private metronomeBeats: Array<{ time: number; isDownbeat: boolean }> = [];
   private scheduledMetronomeIndex = 0;
   private metronomeGain: GainNode | null = null;
+  private metronomePeakGuard: WaveShaperNode | null = null;
+  private metronomeBusCtx: AudioContext | null = null;
+  private metronomeBufferBank: {
+    downbeats: AudioBuffer[];
+    regularBeats: AudioBuffer[];
+    sampleRate: number;
+  } | null = null;
+  private metronomeDownbeatVariant = 0;
+  private metronomeRegularVariant = 0;
 
   async ensureStarted(config: AudioEngineConfig): Promise<void> {
     this.lastAppliedConfig = config;
@@ -431,6 +448,9 @@ export class PianoAudioEngine {
       this.mountInstrument(config.preset);
       this.playbackRate = config.playbackRate;
       this.initialized = true;
+      if (this.metronomeEnabled) {
+        this.warmMetronomeAssets();
+      }
     })();
 
     try {
@@ -630,6 +650,7 @@ export class PianoAudioEngine {
         config.preset === 'salamander' && this.salamanderOverrides?.diagnosticRawBypass;
       this.gain.gain.rampTo(salRaw ? 1.0 : config.masterVolume, 0.04);
     }
+    this.syncMetronomeBusVolume(config.masterVolume);
     if (this.salamanderBus && config.preset === 'salamander') {
       this.salamanderBus.update(config, this.salamanderOverrides);
     }
@@ -680,11 +701,16 @@ export class PianoAudioEngine {
 
   setMetronomeEnabled(enabled: boolean): void {
     this.metronomeEnabled = enabled;
-    if (enabled && this.isPlaying) {
-      this.scheduledMetronomeIndex = this.findTimeStartIndex(
-        this.metronomeBeats,
-        this.getCurrentSongTime(),
-      );
+    if (enabled) {
+      if (this.initialized) {
+        this.warmMetronomeAssets();
+      }
+      if (this.isPlaying) {
+        this.scheduledMetronomeIndex = this.findTimeStartIndex(
+          this.metronomeBeats,
+          this.getCurrentSongTime(),
+        );
+      }
     }
   }
 
@@ -698,45 +724,116 @@ export class PianoAudioEngine {
     }
   }
 
-  private scheduleMetronomeClick(atAudioTime: number, isDownbeat: boolean): void {
-    const rawCtx = Tone.getContext().rawContext as AudioContext | undefined;
-    if (!rawCtx || typeof rawCtx.createOscillator !== 'function') return;
+  private computeMetronomeGain(masterVol: number): number {
+    if (masterVol <= 0.001) return 0;
+    return 0.5 * Math.min(1.25, Math.pow(masterVol, 0.85));
+  }
+
+  private syncMetronomeBusVolume(masterVol: number, atAudioTime?: number): void {
+    if (!this.metronomeGain) return;
+    const target = this.computeMetronomeGain(masterVol);
+    const param = this.metronomeGain.gain;
+    if (typeof param.setTargetAtTime === 'function' && atAudioTime !== undefined) {
+      param.setTargetAtTime(target, atAudioTime, 0.015);
+    } else {
+      param.value = target;
+    }
+  }
+
+  private disposeMetronomeBus(): void {
+    try {
+      this.metronomePeakGuard?.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    try {
+      this.metronomeGain?.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    this.metronomePeakGuard = null;
+    this.metronomeGain = null;
+    this.metronomeBusCtx = null;
+    this.metronomeBufferBank = null;
+    this.metronomeDownbeatVariant = 0;
+    this.metronomeRegularVariant = 0;
+  }
+
+  private ensureMetronomeAssets(rawCtx: AudioContext): void {
+    if (this.metronomeBusCtx && this.metronomeBusCtx !== rawCtx) {
+      this.disposeMetronomeBus();
+    }
 
     if (!this.metronomeGain) {
       this.metronomeGain = rawCtx.createGain();
-      this.metronomeGain.gain.value = 0.45;
+      const masterVol = this.lastAppliedConfig?.masterVolume ?? this.gain?.gain.value ?? 0.85;
+      this.metronomeGain.gain.value = this.computeMetronomeGain(masterVol);
       this.metronomeGain.connect(rawCtx.destination);
+
+      if (typeof rawCtx.createWaveShaper === 'function') {
+        const guard = rawCtx.createWaveShaper();
+        guard.curve = createTransparentPeakGuardCurve(0.86, 0.96, 2049);
+        guard.oversample = '2x';
+        guard.connect(this.metronomeGain);
+        this.metronomePeakGuard = guard;
+      }
+
+      this.metronomeBusCtx = rawCtx;
     }
 
-    const masterVol = this.gain?.gain.value ?? 0.85;
+    if (!this.metronomeBufferBank || this.metronomeBufferBank.sampleRate !== rawCtx.sampleRate) {
+      this.metronomeBufferBank = buildMetronomeAudioBufferBank(rawCtx);
+    }
+  }
+
+  private warmMetronomeAssets(): void {
+    try {
+      const rawCtx = Tone.getContext().rawContext as AudioContext | undefined;
+      if (
+        rawCtx &&
+        typeof rawCtx.createBuffer === 'function' &&
+        typeof rawCtx.createBufferSource === 'function'
+      ) {
+        this.ensureMetronomeAssets(rawCtx);
+      }
+    } catch {
+      // Ignore context lookup errors before audio start
+    }
+  }
+
+  private scheduleMetronomeClick(atAudioTime: number, isDownbeat: boolean): void {
+    const rawCtx = Tone.getContext().rawContext as AudioContext | undefined;
+    if (
+      !rawCtx ||
+      typeof rawCtx.createBuffer !== 'function' ||
+      typeof rawCtx.createBufferSource !== 'function'
+    ) {
+      return;
+    }
+
+    const masterVol = this.lastAppliedConfig?.masterVolume ?? this.gain?.gain.value ?? 0.85;
     if (masterVol <= 0.001) return;
-    this.metronomeGain.gain.value = 0.45 * Math.min(1.4, Math.max(0.3, masterVol));
 
-    const osc = rawCtx.createOscillator();
-    const env = rawCtx.createGain();
-    osc.type = 'triangle';
+    this.ensureMetronomeAssets(rawCtx);
+    this.syncMetronomeBusVolume(masterVol, atAudioTime);
 
-    const startFreq = isDownbeat ? 1320 : 880;
-    const endFreq = isDownbeat ? 880 : 600;
-    const peakGain = isDownbeat ? 0.72 : 0.42;
-    const dur = isDownbeat ? 0.036 : 0.028;
+    const bank = this.metronomeBufferBank;
+    if (!bank) return;
+    const variants = isDownbeat ? bank.downbeats : bank.regularBeats;
+    const variantIdx = isDownbeat
+      ? this.metronomeDownbeatVariant++ % variants.length
+      : this.metronomeRegularVariant++ % variants.length;
+    const buffer = variants[variantIdx];
+    if (!buffer) return;
 
-    osc.frequency.setValueAtTime(startFreq, atAudioTime);
-    osc.frequency.exponentialRampToValueAtTime(endFreq, atAudioTime + dur * 0.7);
+    const source = rawCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.metronomePeakGuard ?? this.metronomeGain!);
 
-    env.gain.setValueAtTime(0.0001, atAudioTime);
-    env.gain.linearRampToValueAtTime(peakGain, atAudioTime + 0.002);
-    env.gain.exponentialRampToValueAtTime(0.0001, atAudioTime + dur);
-
-    osc.connect(env);
-    env.connect(this.metronomeGain);
-
-    osc.start(atAudioTime);
-    osc.stop(atAudioTime + dur + 0.008);
-    osc.onended = () => {
+    source.start(atAudioTime);
+    source.onended = () => {
       try {
-        osc.disconnect();
-        env.disconnect();
+        source.disconnect();
       } catch {
         // Ignore disconnect errors
       }
@@ -981,12 +1078,7 @@ export class PianoAudioEngine {
     this.stopBackgroundScheduler();
     this.playbackTickHandler = null;
     this.disposeActiveInstrument();
-    try {
-      this.metronomeGain?.disconnect();
-    } catch {
-      // Ignore disconnect errors
-    }
-    this.metronomeGain = null;
+    this.disposeMetronomeBus();
     this.eq?.dispose();
     this.reverb?.dispose();
     this.salamanderBus?.dispose();

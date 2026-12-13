@@ -33,10 +33,17 @@ interface HistorySnapshot {
 
 export type SaveStatus = 'saved' | 'unsaved' | 'saving' | 'error';
 
+export interface LiveCameraPose {
+  position: [number, number, number];
+  target: [number, number, number];
+  fov: number;
+}
+
 export interface StudioStoreState {
   project: ProjectDocument | null;
   saveStatus: SaveStatus;
   lastSavedAt: string | null;
+  liveCameraPose: LiveCameraPose | null;
 
   // Transport (note: high-frequency frame time lives in mutableClock; playheadSec is synced cleanly for UI)
   isPlaying: boolean;
@@ -66,6 +73,7 @@ export interface StudioStoreState {
   setMetronomeEnabled: (enabled: boolean) => void;
   toggleMetronome: () => void;
   setPlayheadSec: (sec: number) => void;
+  setLiveCameraPose: (pose: LiveCameraPose | null) => void;
   setQuality: (q: QualityLevel) => void;
   setSelection: (sel: StudioSelection) => void;
   togglePanel: (panel: 'left' | 'right' | 'bottom') => void;
@@ -97,7 +105,9 @@ export interface StudioStoreState {
   // Loop & Keyframes & Export
   setLoop: (enabled: boolean, start?: number, end?: number) => void;
   addKeyframe: (kf: Omit<Keyframe, 'id'>) => void;
+  addKeyframes: (kfs: Omit<Keyframe, 'id'>[]) => void;
   removeKeyframe: (id: string) => void;
+  removeKeyframes: (ids: string[]) => void;
   updateClipRange: (trackId: string, clipId: string, startTime: number, endTime: number) => void;
   updateExportSettings: (patch: Partial<ExportSettings>) => void;
 
@@ -128,6 +138,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   project: null,
   saveStatus: 'saved',
   lastSavedAt: null,
+  liveCameraPose: null,
   isPlaying: false,
   metronomeEnabled: false,
   playheadSec: 0,
@@ -207,6 +218,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
       project: { ...project, midi: normalizedMidi, scene: syncedScene, timelineTracks },
       saveStatus: 'saved',
       lastSavedAt: project.updatedAt,
+      liveCameraPose: null,
       isPlaying: false,
       playheadSec: 0,
       past: [],
@@ -277,6 +289,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   setMetronomeEnabled: (metronomeEnabled) => set({ metronomeEnabled }),
   toggleMetronome: () => set((s) => ({ metronomeEnabled: !s.metronomeEnabled })),
   setPlayheadSec: (playheadSec) => set({ playheadSec: Math.max(0, playheadSec) }),
+  setLiveCameraPose: (liveCameraPose) => set({ liveCameraPose }),
   setQuality: (quality) => set({ quality }),
   setSelection: (selection) => set({ selection }),
 
@@ -653,12 +666,41 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         ...kf,
         id: `kf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       };
+      const filtered = s.project.keyframes.filter(
+        (existing) =>
+          !(existing.property === nextKf.property && Math.abs(existing.time - nextKf.time) < 0.02),
+      );
       return {
         ...hist,
         saveStatus: 'unsaved',
         project: {
           ...s.project,
-          keyframes: [...s.project.keyframes, nextKf].sort((a, b) => a.time - b.time),
+          keyframes: [...filtered, nextKf].sort((a, b) => a.time - b.time),
+        },
+      };
+    }),
+
+  addKeyframes: (kfs) =>
+    set((s) => {
+      if (!s.project || kfs.length === 0) return s;
+      const hist = pushHistory(s);
+      const created: Keyframe[] = kfs.map((kf, idx) => ({
+        ...kf,
+        id: `kf-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      }));
+      const filtered = s.project.keyframes.filter(
+        (existing) =>
+          !created.some(
+            (nextKf) =>
+              existing.property === nextKf.property && Math.abs(existing.time - nextKf.time) < 0.02,
+          ),
+      );
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          keyframes: [...filtered, ...created].sort((a, b) => a.time - b.time),
         },
       };
     }),
@@ -673,6 +715,21 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         project: {
           ...s.project,
           keyframes: s.project.keyframes.filter((k) => k.id !== id),
+        },
+      };
+    }),
+
+  removeKeyframes: (ids) =>
+    set((s) => {
+      if (!s.project || ids.length === 0) return s;
+      const idSet = new Set(ids);
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          keyframes: s.project.keyframes.filter((k) => !idSet.has(k.id)),
         },
       };
     }),

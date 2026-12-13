@@ -59,6 +59,7 @@ export function StudioViewport3D({
   const viewportSize = useStudioStore((s) => s.viewportSize);
   const setQuality = useStudioStore((s) => s.setQuality);
   const setViewportSize = useStudioStore((s) => s.setViewportSize);
+  const setLiveCameraPose = useStudioStore((s) => s.setLiveCameraPose);
   const updateCamera = useStudioStore((s) => s.updateCamera);
   const updatePiano = useStudioStore((s) => s.updatePiano);
   const updateEnvironment = useStudioStore((s) => s.updateEnvironment);
@@ -74,6 +75,7 @@ export function StudioViewport3D({
   const songTimeRef = useRef(0);
   const isPlayingRef = useRef(isPlaying);
   const projectRef = useRef(project);
+  const userCameraOverrideRef = useRef(false);
   const midiIndex = useMemo(
     () =>
       project?.midi
@@ -137,11 +139,21 @@ export function StudioViewport3D({
     if (!seekRequestRef) return;
     seekRequestRef.current = (sec: number) => {
       songTimeRef.current = sec;
+      userCameraOverrideRef.current = false;
       const idx = midiIndexRef.current;
       if (idx) {
         audioEngine.seek(sec, idx.audioNotes);
       }
-      rendererRef.current?.resetEffects();
+      const renderer = rendererRef.current;
+      const proj = projectRef.current;
+      if (renderer) {
+        renderer.resetEffects();
+        if (proj && proj.keyframes.length > 0) {
+          const hasCamKf = proj.keyframes.some((kf) => kf.property.startsWith('camera.'));
+          const resolved = evaluateKeyframesAtTime(proj.scene, proj.keyframes, sec);
+          renderer.applyKeyframeOverrides(resolved, hasCamKf);
+        }
+      }
     };
     return () => {
       seekRequestRef.current = null;
@@ -155,15 +167,30 @@ export function StudioViewport3D({
     const initialProj = projectRef.current;
     if (!canvas || !container || !initialProj) return;
 
+    userCameraOverrideRef.current = false;
     let renderer: NotelooSceneRenderer | null = null;
     try {
       renderer = new NotelooSceneRenderer(canvas, initialProj.scene, {
         interactive: true,
         onContextLost: () => setContextLost(true),
         onContextRestored: () => setContextLost(false),
+        onUserCameraInteract: () => {
+          userCameraOverrideRef.current = true;
+        },
+        onCameraPoseChange: (pose, committed) => {
+          setLiveCameraPose(pose);
+          if (committed) {
+            updateCamera({ position: pose.position, target: pose.target });
+          }
+        },
       });
       renderer.setQuality(quality);
       renderer.setMidi(initialProj.midi);
+      if (initialProj.keyframes.length > 0) {
+        const hasCamKf = initialProj.keyframes.some((kf) => kf.property.startsWith('camera.'));
+        const resolved = evaluateKeyframesAtTime(initialProj.scene, initialProj.keyframes, 0);
+        renderer.applyKeyframeOverrides(resolved, hasCamKf);
+      }
       rendererRef.current = renderer;
     } catch {
       setContextLost(true);
@@ -225,13 +252,14 @@ export function StudioViewport3D({
         syncPlaybackBounds(audioEngine.getCurrentSongTime());
       }
 
-      if (proj.keyframes.length > 0) {
+      if (proj.keyframes.length > 0 && isPlayingRef.current && !userCameraOverrideRef.current) {
+        const hasCamKf = proj.keyframes.some((kf) => kf.property.startsWith('camera.'));
         const resolved = evaluateKeyframesAtTime(
           proj.scene,
           proj.keyframes,
           songTimeRef.current,
         );
-        renderer.applySceneConfig(resolved);
+        renderer.applyKeyframeOverrides(resolved, hasCamKf);
       }
 
       renderer.updateAndRender(
@@ -269,8 +297,45 @@ export function StudioViewport3D({
   // Sync scene config changes without recreating WebGL context
   useEffect(() => {
     if (!project || !rendererRef.current) return;
-    rendererRef.current.applySceneConfig(project.scene);
+    if (project.keyframes.length > 0 && !userCameraOverrideRef.current) {
+      const hasCamKf = project.keyframes.some((kf) => kf.property.startsWith('camera.'));
+      const resolved = evaluateKeyframesAtTime(
+        project.scene,
+        project.keyframes,
+        songTimeRef.current,
+      );
+      rendererRef.current.applySceneConfig(hasCamKf ? resolved : project.scene);
+      if (!hasCamKf) {
+        rendererRef.current.applyKeyframeOverrides(resolved, false);
+      }
+    } else {
+      rendererRef.current.applySceneConfig(project.scene);
+    }
   }, [project?.scene]);
+
+  // Evaluate keyframes immediately when keyframes are added/removed/undone
+  useEffect(() => {
+    if (!project || !rendererRef.current) return;
+    userCameraOverrideRef.current = false;
+    if (project.keyframes.length > 0) {
+      const hasCamKf = project.keyframes.some((kf) => kf.property.startsWith('camera.'));
+      const resolved = evaluateKeyframesAtTime(
+        project.scene,
+        project.keyframes,
+        songTimeRef.current,
+      );
+      rendererRef.current.applyKeyframeOverrides(resolved, hasCamKf);
+    } else {
+      rendererRef.current.setKeyframeCameraDriving(false);
+      rendererRef.current.applySceneConfig(project.scene);
+    }
+  }, [project?.keyframes]);
+
+  useEffect(() => {
+    if (isPlaying) {
+      userCameraOverrideRef.current = false;
+    }
+  }, [isPlaying]);
 
   useEffect(() => {
     if (!project || !rendererRef.current) return;
@@ -292,11 +357,14 @@ export function StudioViewport3D({
   const handleCameraPreset = (presetId: CameraPresetId) => {
     const targetPreset = CAMERA_PRESETS[presetId];
     const r = rendererRef.current;
+    userCameraOverrideRef.current = true;
+    r?.setKeyframeCameraDriving(false);
     if (r && project) {
+      const livePose = r.getLiveCameraPose();
       const camPos = {
-        x: project.scene.camera.position[0],
-        y: project.scene.camera.position[1],
-        z: project.scene.camera.position[2],
+        x: livePose.position[0],
+        y: livePose.position[1],
+        z: livePose.position[2],
       };
       gsap.to(camPos, {
         x: targetPreset.position[0],
@@ -307,8 +375,14 @@ export function StudioViewport3D({
         onUpdate: () => {
           r.perspectiveCamera.position.set(camPos.x, camPos.y, camPos.z);
           r.perspectiveCamera.lookAt(...targetPreset.target);
+          r.controls?.target.set(...targetPreset.target);
         },
         onComplete: () => {
+          setLiveCameraPose({
+            position: targetPreset.position,
+            target: targetPreset.target,
+            fov: targetPreset.fov,
+          });
           updateCamera({
             preset: presetId,
             position: targetPreset.position,
@@ -318,6 +392,11 @@ export function StudioViewport3D({
         },
       });
     } else {
+      setLiveCameraPose({
+        position: targetPreset.position,
+        target: targetPreset.target,
+        fov: targetPreset.fov,
+      });
       updateCamera({
         preset: presetId,
         position: targetPreset.position,

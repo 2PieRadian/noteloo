@@ -86,11 +86,15 @@ import {
 } from '@noteloo/render-engine';
 import {
   CONCERT_GRAND_ANCHOR_MIDIS,
+  METRONOME_BUFFER_DURATION_SEC,
+  METRONOME_VARIANTS_PER_BEAT,
   SALAMANDER_SAMPLE_MAP,
+  buildMetronomeAudioBufferBank,
   createSoftCeilingCurve,
   getConcertGrandPcmBank,
   getRichGrandPcmBank,
   softLimitSample,
+  synthesizeMetronomeHit,
 } from '@noteloo/audio-engine';
 
 describe('MIDI Engine & 88-Key Layout', () => {
@@ -606,6 +610,46 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
       5,
     );
     expect(interpolated.camera.fov).toBeCloseTo(50, 4);
+
+    // Batched camera keyframes (position + target + fov) upsert cleanly and undo/remove in one step
+    useStudioStore.getState().setLiveCameraPose({
+      position: [12, 8, 9],
+      target: [2, 1, -1],
+      fov: 52,
+    });
+    expect(useStudioStore.getState().liveCameraPose).toEqual({
+      position: [12, 8, 9],
+      target: [2, 1, -1],
+      fov: 52,
+    });
+
+    useStudioStore.getState().addKeyframes([
+      { time: 2, property: 'camera.position', value: [12, 8, 9], easing: 'ease-in-out' },
+      { time: 2, property: 'camera.target', value: [2, 1, -1], easing: 'ease-in-out' },
+      { time: 2, property: 'camera.fov', value: 52, easing: 'ease-in-out' },
+    ]);
+    expect(useStudioStore.getState().project?.keyframes).toHaveLength(3);
+
+    // Updating at the same timestamp replaces instead of stacking duplicates
+    useStudioStore.getState().addKeyframes([
+      { time: 2, property: 'camera.position', value: [-6, 10, 14], easing: 'ease-in-out' },
+      { time: 2, property: 'camera.target', value: [0, 1, 0], easing: 'ease-in-out' },
+      { time: 2, property: 'camera.fov', value: 45, easing: 'ease-in-out' },
+    ]);
+    const kfsAfterUpsert = useStudioStore.getState().project?.keyframes ?? [];
+    expect(kfsAfterUpsert).toHaveLength(3);
+    expect(kfsAfterUpsert.find((k) => k.property === 'camera.position')?.value).toEqual([-6, 10, 14]);
+
+    // Single undo reverts the upsert back to the first pose
+    useStudioStore.getState().undo();
+    expect(
+      useStudioStore.getState().project?.keyframes.find((k) => k.property === 'camera.position')?.value,
+    ).toEqual([12, 8, 9]);
+
+    // Removing all ids removes the full camera keyframe in one step
+    const ids = (useStudioStore.getState().project?.keyframes ?? []).map((k) => k.id);
+    useStudioStore.getState().removeKeyframes(ids);
+    expect(useStudioStore.getState().project?.keyframes).toHaveLength(0);
   });
 
   it('computes export dimensions across aspect ratios and resolutions', () => {
@@ -1925,6 +1969,93 @@ describe('MIDI-to-Audio Faithful Expression & Multi-Format Encoding', () => {
     );
     expect(tallKeys.borderLocalY).toBeLessThan(shortKeys.borderLocalY);
     expect(shortKeys.outlineHeight).toBeLessThanOrEqual(1);
+  });
+
+  it('synthesizes rich, click-free stereo studio woodblock metronome hits with round-robin variation', () => {
+    const sr = 48000;
+    const downbeat0 = synthesizeMetronomeHit(sr, true, 0);
+    const downbeat1 = synthesizeMetronomeHit(sr, true, 1);
+    const regular0 = synthesizeMetronomeHit(sr, false, 0);
+
+    const expectedLen = Math.round(sr * METRONOME_BUFFER_DURATION_SEC);
+    expect(downbeat0.left.length).toBe(expectedLen);
+    expect(downbeat0.right.length).toBe(expectedLen);
+    expect(regular0.left.length).toBe(expectedLen);
+
+    const analyze = (l: Float32Array, r: Float32Array) => {
+      let peak = 0;
+      let earlyEnergy = 0;
+      let tailEnergy = 0;
+      let lrDiff = 0;
+      const earlyEnd = Math.round(sr * 0.035);
+      const tailStart = l.length - Math.round(sr * 0.015);
+      for (let i = 0; i < l.length; i++) {
+        const lv = l[i]!;
+        const rv = r[i]!;
+        expect(Number.isFinite(lv)).toBe(true);
+        expect(Number.isFinite(rv)).toBe(true);
+        peak = Math.max(peak, Math.abs(lv), Math.abs(rv));
+        lrDiff += Math.abs(lv - rv);
+        const e = 0.5 * (lv * lv + rv * rv);
+        if (i < earlyEnd) earlyEnergy += e;
+        if (i >= tailStart) tailEnergy += e;
+      }
+      return {
+        peak,
+        earlyRms: Math.sqrt(earlyEnergy / earlyEnd),
+        tailRms: Math.sqrt(tailEnergy / (l.length - tailStart)),
+        lrMeanDiff: lrDiff / l.length,
+      };
+    };
+
+    const dbStats = analyze(downbeat0.left, downbeat0.right);
+    const regStats = analyze(regular0.left, regular0.right);
+
+    // Calibrated headroom and clear downbeat > regular beat accent
+    expect(dbStats.peak).toBeGreaterThan(0.75);
+    expect(dbStats.peak).toBeLessThan(0.97);
+    expect(regStats.peak).toBeGreaterThan(0.45);
+    expect(regStats.peak).toBeLessThan(dbStats.peak * 0.8);
+
+    // Clean decay into studio air with zero-clamped end sample
+    expect(dbStats.tailRms).toBeLessThan(dbStats.earlyRms * 0.05);
+    expect(regStats.tailRms).toBeLessThan(regStats.earlyRms * 0.05);
+    expect(downbeat0.left[expectedLen - 1]).toBe(0);
+    expect(downbeat0.right[expectedLen - 1]).toBe(0);
+
+    // Stereo room early reflections create non-zero L/R spatial ambience
+    expect(dbStats.lrMeanDiff).toBeGreaterThan(0.001);
+    expect(regStats.lrMeanDiff).toBeGreaterThan(0.0005);
+
+    // Round-robin variants introduce subtle organic variation
+    let variantDiff = 0;
+    for (let i = 0; i < expectedLen; i++) {
+      variantDiff += Math.abs(downbeat0.left[i]! - downbeat1.left[i]!);
+    }
+    expect(variantDiff / expectedLen).toBeGreaterThan(0.0005);
+
+    // AudioBuffer bank construction populates downbeat and regular-beat variants
+    const mockBuffers: Array<{ channels: Float32Array[]; length: number; sampleRate: number }> = [];
+    const mockCtx = {
+      sampleRate: 44100,
+      createBuffer: (channels: number, length: number, sampleRate: number) => {
+        const chData = Array.from({ length: channels }, () => new Float32Array(length));
+        const buf = {
+          channels: chData,
+          length,
+          sampleRate,
+          getChannelData: (idx: number) => chData[idx]!,
+        };
+        mockBuffers.push(buf);
+        return buf;
+      },
+    } as unknown as AudioContext;
+
+    const bank = buildMetronomeAudioBufferBank(mockCtx);
+    expect(bank.sampleRate).toBe(44100);
+    expect(bank.downbeats).toHaveLength(METRONOME_VARIANTS_PER_BEAT);
+    expect(bank.regularBeats).toHaveLength(METRONOME_VARIANTS_PER_BEAT);
+    expect(mockBuffers).toHaveLength(METRONOME_VARIANTS_PER_BEAT * 2);
   });
 });
 
