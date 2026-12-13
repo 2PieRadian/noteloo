@@ -318,7 +318,10 @@ export function StudioViewport3D({
         onTimeUiTick?.(songTimeRef.current);
       }
       if (fpsAccum >= 0.75) {
-        setFpsDisplay(Math.round(frameCount / fpsAccum));
+        const nextFps = Math.round(frameCount / fpsAccum);
+        React.startTransition(() => {
+          setFpsDisplay(nextFps);
+        });
         fpsAccum = 0;
         frameCount = 0;
       }

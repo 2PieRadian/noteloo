@@ -104,11 +104,27 @@ export function StudioPage(): React.JSX.Element {
     onDropFile: handleDropMidiInStudio,
   });
 
+  const isMountedRef = useRef(true);
+  const stopPlaybackForLeave = useCallback(() => {
+    audioEngine.pausePlayback();
+    useStudioStore.getState().setPlaying(false);
+  }, [audioEngine]);
+
   useEffect(() => {
+    isMountedRef.current = true;
+    const onPopState = () => {
+      if (!window.location.pathname.startsWith('/studio')) {
+        stopPlaybackForLeave();
+      }
+    };
+    window.addEventListener('popstate', onPopState);
     return () => {
+      isMountedRef.current = false;
+      window.removeEventListener('popstate', onPopState);
+      stopPlaybackForLeave();
       audioEngine.dispose();
     };
-  }, [audioEngine]);
+  }, [audioEngine, stopPlaybackForLeave]);
 
   const loadedRouteKeyRef = useRef<string | null>(null);
   const savingInFlightRef = useRef(false);
@@ -188,7 +204,9 @@ export function StudioPage(): React.JSX.Element {
         loadedRouteKeyRef.current = created.id;
         markProjectPersisted(created);
         void queryClient.invalidateQueries({ queryKey: ['projects'] });
-        navigate(`/studio/${created.id}`, { replace: true });
+        if (isMountedRef.current) {
+          navigate(`/studio/${created.id}`, { replace: true });
+        }
       } else {
         const updated = await api.updateProject(current.id, {
           title: current.title,
@@ -281,7 +299,7 @@ export function StudioPage(): React.JSX.Element {
       <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[#292933] bg-[#121216] px-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <Button variant="ghost" size="icon-sm" asChild title="Back to Dashboard">
-            <Link to="/dashboard">
+            <Link to="/dashboard" onClick={stopPlaybackForLeave}>
               <ArrowLeft className="h-4 w-4" />
             </Link>
           </Button>

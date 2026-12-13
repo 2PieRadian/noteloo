@@ -172,12 +172,16 @@ export function StudioTimeline({
       const nextBpm = getMidiBpmAtTime(midiRef.current, clamped);
       if (Math.abs(nextBpm - activeBpmRef.current) > 1e-4) {
         activeBpmRef.current = nextBpm;
-        setMidiBpmAtPlayhead(nextBpm);
+        React.startTransition(() => {
+          setMidiBpmAtPlayhead(nextBpm);
+        });
       }
       const [nextNum, nextDen] = getMidiTimeSignatureAtTime(midiRef.current, clamped);
       if (nextNum !== activeTsRef.current[0] || nextDen !== activeTsRef.current[1]) {
         activeTsRef.current = [nextNum, nextDen];
-        setActiveTimeSig([nextNum, nextDen]);
+        React.startTransition(() => {
+          setActiveTimeSig([nextNum, nextDen]);
+        });
       }
     },
     [duration],
