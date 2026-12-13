@@ -69,6 +69,11 @@ const KEY_2D_BOTTOM_Y = -5.0;
 const DEFAULT_KEY_2D_HEIGHT = 1.7;
 const MIN_KEY_2D_SCALE = 0.4;
 const MAX_KEY_2D_SCALE = 2.5;
+const KEY_2D_BLACK_HEIGHT = 0.62;
+const KEY_2D_BLACK_WIDTH_SCALE = 0.85;
+const KEY_2D_BLACK_OUTLINE_BORDER_LOCAL_X = 0.018;
+const KEY_2D_BLACK_OUTLINE_MIN_PX = 1.25;
+const KEY_2D_OUTLINE_COLOR = '#09090B';
 
 export const PIANO_KEYBED_TOP_Y = -0.015;
 export const WHITE_KEY_REST_TOP_Y = 0.18;
@@ -109,6 +114,56 @@ export function compute2DKeyMetrics(keyHeight2D = 1): {
     bottomY: KEY_2D_BOTTOM_Y,
     heightWorld,
     topY: KEY_2D_BOTTOM_Y + heightWorld,
+  };
+}
+
+export interface BlackKey2DOutlineMetrics {
+  innerWidth: number;
+  outlineWidth: number;
+  outlineHeight: number;
+  outlineCenterY: number;
+  borderLocalX: number;
+  borderLocalY: number;
+}
+
+/**
+ * Computes the inner black-key width and dark backing outline dimensions in 2D
+ * piano-group local coordinates so adjacent white and black keys always keep a
+ * crisp black border even when played simultaneously with the same highlight color.
+ */
+export function compute2DBlackKeyOutlineMetrics(
+  keyWidth: number,
+  totalWidth: number,
+  aspect: number,
+  keyHeight2D = 1,
+  viewportHeightPx = 720,
+): BlackKey2DOutlineMetrics {
+  const safeAspect = Math.max(0.1, aspect);
+  const safeViewportH = Math.max(1, viewportHeightPx);
+  const safeViewportW = Math.max(1, safeViewportH * safeAspect);
+  const targetWorldWidth = 2 * ORTHO_2D_HALF_H * safeAspect;
+  const scaleX = targetWorldWidth / Math.max(0.1, totalWidth);
+  const { heightWorld } = compute2DKeyMetrics(keyHeight2D);
+  const worldPerPxX = targetWorldWidth / safeViewportW;
+  const worldPerPxY = (2 * ORTHO_2D_HALF_H) / safeViewportH;
+
+  const innerWidth = keyWidth * KEY_2D_BLACK_WIDTH_SCALE;
+  const minBorderLocalX = (KEY_2D_BLACK_OUTLINE_MIN_PX * worldPerPxX) / Math.max(0.01, scaleX);
+  const borderLocalX = Math.max(KEY_2D_BLACK_OUTLINE_BORDER_LOCAL_X, minBorderLocalX);
+  const outlineWidth = innerWidth + 2 * borderLocalX;
+
+  const borderWorldY = Math.max(borderLocalX * scaleX, KEY_2D_BLACK_OUTLINE_MIN_PX * worldPerPxY);
+  const borderLocalY = Math.min(0.12, borderWorldY / Math.max(0.1, heightWorld));
+  const outlineHeight = Math.min(1.0, KEY_2D_BLACK_HEIGHT + borderLocalY);
+  const outlineCenterY = 1.0 - outlineHeight * 0.5;
+
+  return {
+    innerWidth,
+    outlineWidth,
+    outlineHeight,
+    outlineCenterY,
+    borderLocalX,
+    borderLocalY,
   };
 }
 
@@ -743,6 +798,7 @@ export class NotelooSceneRenderer {
   // 2D flat piano group (keys only, no piano body) & 2D falling-notes backdrop
   private piano2DGroup = new THREE.Group();
   private key2DEntries: Key2DMeshEntry[] = [];
+  private key2DBlackOutlines: Array<{ mesh: THREE.Mesh; keyWidth: number }> = [];
   private key2DHitLine!: THREE.Mesh;
   private key2DHitLineMat!: THREE.MeshBasicMaterial;
   private current2DKeyCount: PianoKeyCount = 88;
@@ -1083,31 +1139,35 @@ export class NotelooSceneRenderer {
 
   private build2DPiano(keyCount: PianoKeyCount): void {
     // Dispose any prior 2D key meshes
+    const disposedMaterials = new Set<THREE.Material>();
     while (this.piano2DGroup.children.length > 0) {
       const child = this.piano2DGroup.children[0]!;
       this.piano2DGroup.remove(child);
       if (child instanceof THREE.Mesh) {
         child.geometry.dispose();
-        if (Array.isArray(child.material)) {
-          child.material.forEach((m) => m.dispose());
-        } else {
-          child.material.dispose();
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const m of mats) {
+          if (!disposedMaterials.has(m)) {
+            disposedMaterials.add(m);
+            m.dispose();
+          }
         }
       }
     }
     this.key2DEntries = [];
+    this.key2DBlackOutlines = [];
     this.current2DKeyCount = keyCount;
 
     const layout = getPianoLayoutForCount(keyCount);
     this.current2DTotalWidth = layout.totalWidth;
 
     const whiteH = 1.0;
-    const blackH = 0.62;
+    const blackH = KEY_2D_BLACK_HEIGHT;
     const whiteY = 0.5;
     const blackY = 1.0 - blackH * 0.5;
 
-    // Subtle dark separator backdrop behind white keys (no piano body)
-    const backingMat = new THREE.MeshBasicMaterial({ color: '#09090B' });
+    // Subtle dark separator backdrop behind white keys and black-key outlines (no piano body)
+    const backingMat = new THREE.MeshBasicMaterial({ color: KEY_2D_OUTLINE_COLOR });
     const backingMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(layout.totalWidth, whiteH),
       backingMat,
@@ -1119,10 +1179,20 @@ export class NotelooSceneRenderer {
       const mat = new THREE.MeshBasicMaterial({
         color: k.isBlack ? this.config.piano.blackKeyColor : this.config.piano.whiteKeyColor,
       });
-      const w = k.isBlack ? k.width * 0.94 : k.width * 0.94;
+      const w = k.isBlack ? k.width * KEY_2D_BLACK_WIDTH_SCALE : k.width * 0.94;
       const h = k.isBlack ? blackH : whiteH;
       const y = k.isBlack ? blackY : whiteY;
       const z = k.isBlack ? 0.06 : 0.02;
+
+      if (k.isBlack) {
+        const outlineMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), backingMat);
+        outlineMesh.position.set(k.x, blackY, 0.04);
+        this.piano2DGroup.add(outlineMesh);
+        this.key2DBlackOutlines.push({
+          mesh: outlineMesh,
+          keyWidth: k.width,
+        });
+      }
 
       const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
       mesh.position.set(k.x, y, z);
@@ -1215,12 +1285,24 @@ export class NotelooSceneRenderer {
 
   private update2DPianoScale(): void {
     const targetWorldWidth = 2 * ORTHO_2D_HALF_H * this.currentAspect;
+    const keyHeight2D = this.config.piano.keyHeight2D ?? 1;
     const { bottomY, heightWorld } = this.get2DKeyMetrics();
     this.piano2DGroup.position.y = bottomY;
     this.piano2DGroup.scale.x = targetWorldWidth / Math.max(0.1, this.current2DTotalWidth);
     this.piano2DGroup.scale.y = heightWorld;
     if (this.key2DHitLine) {
       this.key2DHitLine.scale.y = 1 / Math.max(0.1, heightWorld);
+    }
+    for (const outline of this.key2DBlackOutlines) {
+      const metrics = compute2DBlackKeyOutlineMetrics(
+        outline.keyWidth,
+        this.current2DTotalWidth,
+        this.currentAspect,
+        keyHeight2D,
+        this.currentViewportHeight,
+      );
+      outline.mesh.scale.set(metrics.outlineWidth, metrics.outlineHeight, 1);
+      outline.mesh.position.y = metrics.outlineCenterY;
     }
     this.update2DBackgroundScale();
   }

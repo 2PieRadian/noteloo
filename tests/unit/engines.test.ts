@@ -57,6 +57,7 @@ import {
   WHITE_KEY_REST_TOP_Y,
   buildNextSameKeyMap,
   compute2DBackgroundMetrics,
+  compute2DBlackKeyOutlineMetrics,
   compute2DBlackWindowDimensions,
   compute2DKeyMetrics,
   computeConsecutiveNoteGap,
@@ -1851,6 +1852,56 @@ describe('MIDI-to-Audio Faithful Expression & Multi-Format Encoding', () => {
     expect(aac.bytes[0]).toBe(0xff);
     expect((aac.bytes[1]! & 0xf0)).toBe(0xf0);
   }, 20000);
+
+  it('computes 2D black-key outline dimensions that keep crisp borders across aspects and key heights', () => {
+    const layout88 = getPianoLayoutForCount(88);
+    const layout61 = getPianoLayoutForCount(61);
+    const blackKey88 = layout88.keys.find((k) => k.isBlack)!;
+
+    // Desktop 16:9 (1280x720)
+    const desktop = compute2DBlackKeyOutlineMetrics(
+      blackKey88.width,
+      layout88.totalWidth,
+      16 / 9,
+      1,
+      720,
+    );
+    expect(desktop.outlineWidth).toBeGreaterThan(desktop.innerWidth);
+    expect(desktop.outlineHeight).toBeGreaterThan(0.62);
+    expect(desktop.outlineHeight).toBeLessThanOrEqual(1);
+    expect(desktop.outlineCenterY + desktop.outlineHeight * 0.5).toBeCloseTo(1, 6);
+
+    // Portrait 9:16 (720x1280): side border stays >= 1.25px in world/screen space
+    const portrait = compute2DBlackKeyOutlineMetrics(
+      blackKey88.width,
+      layout88.totalWidth,
+      9 / 16,
+      1,
+      1280,
+    );
+    const portraitWorldW = 10 * (9 / 16);
+    const portraitScaleX = portraitWorldW / layout88.totalWidth;
+    const portraitBorderPx = (portrait.borderLocalX * portraitScaleX / portraitWorldW) * 720;
+    expect(portraitBorderPx).toBeGreaterThanOrEqual(1.249);
+
+    // Tall vs short keyHeight2D scales bottom border inversely so world thickness stays consistent
+    const tallKeys = compute2DBlackKeyOutlineMetrics(
+      blackKey88.width,
+      layout61.totalWidth,
+      16 / 9,
+      2.2,
+      720,
+    );
+    const shortKeys = compute2DBlackKeyOutlineMetrics(
+      blackKey88.width,
+      layout61.totalWidth,
+      16 / 9,
+      0.5,
+      720,
+    );
+    expect(tallKeys.borderLocalY).toBeLessThan(shortKeys.borderLocalY);
+    expect(shortKeys.outlineHeight).toBeLessThanOrEqual(1);
+  });
 });
 
 // Silence unused import lint if needed
