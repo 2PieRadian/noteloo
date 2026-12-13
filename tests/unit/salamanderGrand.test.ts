@@ -7,6 +7,7 @@ import {
   buildDefaultSalamanderSfzBank,
   computeSalamanderVelocityGain,
   createTransparentPeakGuardCurve,
+  decodeSalamanderWavPcm,
   encodeSampleSubpath,
   getSalamanderSampleStatus,
   parseSalamanderSfz,
@@ -254,6 +255,22 @@ describe('Salamander 48kHz Piano Preset', () => {
     expect(peak).toBeLessThan(0.985);
     expect(peak).toBeGreaterThan(0.30);
     expect(crestDb).toBeGreaterThan(17);
+  });
+
+  it('decodes real 48kHz 24-bit Salamander WAV PCM directly and rejects non-WAV buffers', () => {
+    const rawBuf = readFileSync(resolve(SALAMANDER_DIR, '48khz24bit/C4v8.wav'));
+    const ab = rawBuf.buffer.slice(rawBuf.byteOffset, rawBuf.byteOffset + rawBuf.byteLength);
+    const decoded = decodeSalamanderWavPcm(ab);
+    const reference = readWav24('48khz24bit/C4v8.wav');
+
+    expect(decoded).not.toBeNull();
+    expect(decoded!.sampleRate).toBe(48000);
+    expect(decoded!.channels.length).toBe(2);
+    expect(decoded!.length).toBe(reference.L.length);
+    expect(decoded!.channels[0]![1000]).toBeCloseTo(reference.L[1000]!, 6);
+    expect(decoded!.channels[1]![1000]).toBeCloseTo(reference.R[1000]!, 6);
+
+    expect(decodeSalamanderWavPcm(new ArrayBuffer(16))).toBeNull();
   });
 
   it('fails gracefully in non-browser environments without throwing', async () => {

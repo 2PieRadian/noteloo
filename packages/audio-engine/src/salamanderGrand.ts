@@ -21,15 +21,28 @@ import {
 } from './salamanderSfz.js';
 
 export const DEFAULT_SALAMANDER_BASE_PATH = '/samples/salamander';
-const MAX_DECODED_BYTES_PER_SR = 768 * 1024 * 1024;
-const FETCH_CONCURRENCY = 6;
+const MAX_DECODED_BYTES = 1536 * 1024 * 1024;
+const FETCH_CONCURRENCY = 12;
+const DEFAULT_QUANTIZE_ATTACK_THRESHOLD = 40;
+const BALANCED_VELOCITY_LAYERS = [2, 5, 8, 14] as const;
+
+export interface SalamanderPrepareOptions {
+  includePedalSamples?: boolean;
+  quantizeVelocityThreshold?: number;
+  signal?: AbortSignal;
+  onProgress?: (completed: number, total: number) => void;
+}
+
+interface SalamanderDecodedPcm extends DecodedSamplePcm {
+  sampleRate: number;
+}
 
 interface CachedSampleEntry {
-  pcm: DecodedSamplePcm;
+  pcm: SalamanderDecodedPcm;
   byteLength: number;
 }
 
-interface SrSampleCache {
+interface SampleCacheStore {
   entries: Map<string, CachedSampleEntry>;
   totalBytes: number;
   inflight: Map<string, Promise<boolean>>;
@@ -40,6 +53,7 @@ interface ActiveVoice {
   velocity: number;
   startedAt: number;
   releaseScheduledAt: number | null;
+  stoppedAt: number | null;
   peakGain: number;
   holdBaseSec: number;
   ampegReleaseSec: number;
@@ -53,6 +67,7 @@ interface ActiveVoice {
 
 interface ActiveReleaseVoice {
   midi: number;
+  stoppedAt: number;
   source: AudioBufferSourceNode;
   filter: BiquadFilterNode | null;
   gain: GainNode;
@@ -76,66 +91,163 @@ export interface SalamanderDiagnostics {
 
 const sfzBankByBasePath = new Map<string, SalamanderSfzBank>();
 const sfzFetchPromises = new Map<string, Promise<SalamanderSfzBank>>();
-const decodedCacheBySr = new Map<number, SrSampleCache>();
+const decodedCache: SampleCacheStore = {
+  entries: new Map(),
+  totalBytes: 0,
+  inflight: new Map(),
+};
 let starterPreparePromise: Promise<boolean> | null = null;
 let lastSampleStatus: ReferenceGrandSampleStatus = 'unloaded';
 let lastSampleFailureReason: string | null = null;
 
-function getOrCreateSrCache(sampleRate: number): SrSampleCache {
-  let cache = decodedCacheBySr.get(sampleRate);
-  if (!cache) {
-    cache = {
-      entries: new Map(),
-      totalBytes: 0,
-      inflight: new Map(),
-    };
-    decodedCacheBySr.set(sampleRate, cache);
-  }
-  return cache;
-}
-
-function getCachedDecodedPcm(sampleRate: number, sample: string): DecodedSamplePcm | undefined {
-  const cache = decodedCacheBySr.get(sampleRate);
-  if (!cache) return undefined;
-  const hit = cache.entries.get(sample);
+function getCachedDecodedPcm(sample: string): SalamanderDecodedPcm | undefined {
+  const hit = decodedCache.entries.get(sample);
   if (!hit) return undefined;
-  cache.entries.delete(sample);
-  cache.entries.set(sample, hit);
+  decodedCache.entries.delete(sample);
+  decodedCache.entries.set(sample, hit);
   return hit.pcm;
 }
 
-function putCachedDecodedPcm(sampleRate: number, sample: string, pcm: DecodedSamplePcm): void {
-  const cache = getOrCreateSrCache(sampleRate);
+function putCachedDecodedPcm(sample: string, pcm: SalamanderDecodedPcm): void {
   let byteLength = 0;
   for (const ch of pcm.channels) {
     byteLength += ch.byteLength;
   }
 
-  const prev = cache.entries.get(sample);
+  const prev = decodedCache.entries.get(sample);
   if (prev) {
-    cache.totalBytes -= prev.byteLength;
-    cache.entries.delete(sample);
+    decodedCache.totalBytes -= prev.byteLength;
+    decodedCache.entries.delete(sample);
   }
 
-  cache.entries.set(sample, { pcm, byteLength });
-  cache.totalBytes += byteLength;
+  decodedCache.entries.set(sample, { pcm, byteLength });
+  decodedCache.totalBytes += byteLength;
 
-  while (cache.totalBytes > MAX_DECODED_BYTES_PER_SR && cache.entries.size > 1) {
-    const oldestKey = cache.entries.keys().next().value;
+  while (decodedCache.totalBytes > MAX_DECODED_BYTES && decodedCache.entries.size > 1) {
+    const oldestKey = decodedCache.entries.keys().next().value;
     if (oldestKey === undefined || oldestKey === sample) break;
-    const oldest = cache.entries.get(oldestKey);
-    cache.entries.delete(oldestKey);
-    if (oldest) cache.totalBytes -= oldest.byteLength;
+    const oldest = decodedCache.entries.get(oldestKey);
+    decodedCache.entries.delete(oldestKey);
+    if (oldest) decodedCache.totalBytes -= oldest.byteLength;
   }
 }
 
-function hasAnyDecodedNoteSamples(sampleRate: number): boolean {
-  const cache = decodedCacheBySr.get(sampleRate);
-  if (!cache || cache.entries.size === 0) return false;
-  for (const key of cache.entries.keys()) {
+function hasAnyDecodedNoteSamples(): boolean {
+  if (decodedCache.entries.size === 0) return false;
+  for (const key of decodedCache.entries.keys()) {
     if (/v\d+\.wav$/i.test(key)) return true;
   }
   return false;
+}
+
+/**
+ * Fast pure-JS RIFF WAVE PCM decoder (16-bit, 24-bit, 32-bit PCM & 32-bit float).
+ * Avoids Web Audio `decodeAudioData` IPC overhead and keeps decoded 48 kHz samples
+ * reusable across 44.1 kHz, 48 kHz, and 96 kHz renders without re-downloading.
+ */
+export function decodeSalamanderWavPcm(arrayBuffer: ArrayBuffer): SalamanderDecodedPcm | null {
+  if (arrayBuffer.byteLength < 44) return null;
+  const view = new DataView(arrayBuffer);
+  // 'RIFF' and 'WAVE'
+  if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) {
+    return null;
+  }
+
+  let audioFormat = 0;
+  let numChannels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let dataOffset = -1;
+  let dataSize = 0;
+  let offset = 12;
+
+  while (offset + 8 <= arrayBuffer.byteLength) {
+    const chunkId = view.getUint32(offset, false);
+    const chunkSize = view.getUint32(offset + 4, true);
+    if (chunkId === 0x666d7420) {
+      // 'fmt '
+      if (chunkSize < 16 || offset + 8 + chunkSize > arrayBuffer.byteLength) return null;
+      audioFormat = view.getUint16(offset + 8, true);
+      numChannels = view.getUint16(offset + 10, true);
+      sampleRate = view.getUint32(offset + 12, true);
+      bitsPerSample = view.getUint16(offset + 22, true);
+    } else if (chunkId === 0x64617461) {
+      // 'data'
+      dataOffset = offset + 8;
+      dataSize = Math.min(chunkSize, arrayBuffer.byteLength - dataOffset);
+      break;
+    }
+    offset += 8 + chunkSize + (chunkSize & 1);
+  }
+
+  if (dataOffset < 0 || numChannels < 1 || numChannels > 8 || sampleRate <= 0) return null;
+  if (audioFormat !== 1 && audioFormat !== 3) return null;
+
+  const bytesPerSample = bitsPerSample >> 3;
+  if (bytesPerSample <= 0) return null;
+  const frameBytes = numChannels * bytesPerSample;
+  const frames = Math.floor(dataSize / frameBytes);
+  if (frames <= 0) return null;
+
+  const channels = Array.from({ length: numChannels }, () => new Float32Array(frames));
+
+  if (audioFormat === 1 && bitsPerSample === 24) {
+    const bytes = new Uint8Array(arrayBuffer, dataOffset, frames * frameBytes);
+    const scale = 1 / 8388608;
+    if (numChannels === 2) {
+      const ch0 = channels[0]!;
+      const ch1 = channels[1]!;
+      for (let i = 0, p = 0; i < frames; i++, p += 6) {
+        let v0 = bytes[p]! | (bytes[p + 1]! << 8) | (bytes[p + 2]! << 16);
+        if (v0 & 0x800000) v0 |= ~0xffffff;
+        ch0[i] = v0 * scale;
+
+        let v1 = bytes[p + 3]! | (bytes[p + 4]! << 8) | (bytes[p + 5]! << 16);
+        if (v1 & 0x800000) v1 |= ~0xffffff;
+        ch1[i] = v1 * scale;
+      }
+    } else {
+      for (let i = 0, p = 0; i < frames; i++) {
+        for (let c = 0; c < numChannels; c++, p += 3) {
+          let v = bytes[p]! | (bytes[p + 1]! << 8) | (bytes[p + 2]! << 16);
+          if (v & 0x800000) v |= ~0xffffff;
+          channels[c]![i] = v * scale;
+        }
+      }
+    }
+    return { channels, length: frames, sampleRate };
+  }
+
+  if (audioFormat === 1 && bitsPerSample === 16) {
+    const scale = 1 / 32768;
+    for (let i = 0, p = dataOffset; i < frames; i++) {
+      for (let c = 0; c < numChannels; c++, p += 2) {
+        channels[c]![i] = view.getInt16(p, true) * scale;
+      }
+    }
+    return { channels, length: frames, sampleRate };
+  }
+
+  if (audioFormat === 1 && bitsPerSample === 32) {
+    const scale = 1 / 2147483648;
+    for (let i = 0, p = dataOffset; i < frames; i++) {
+      for (let c = 0; c < numChannels; c++, p += 4) {
+        channels[c]![i] = view.getInt32(p, true) * scale;
+      }
+    }
+    return { channels, length: frames, sampleRate };
+  }
+
+  if (audioFormat === 3 && bitsPerSample === 32) {
+    for (let i = 0, p = dataOffset; i < frames; i++) {
+      for (let c = 0; c < numChannels; c++, p += 4) {
+        channels[c]![i] = view.getFloat32(p, true);
+      }
+    }
+    return { channels, length: frames, sampleRate };
+  }
+
+  return null;
 }
 
 export async function ensureSalamanderSfzBank(
@@ -192,24 +304,28 @@ export function getLoadedSalamanderSfzBank(
   return bank;
 }
 
-async function fetchAndDecodeSample(sample: string, basePath: string): Promise<boolean> {
+async function fetchAndDecodeSample(
+  sample: string,
+  basePath: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) {
+    throw new DOMException('Sample loading canceled', 'AbortError');
+  }
   if (typeof fetch !== 'function' || typeof window === 'undefined') {
     lastSampleFailureReason = 'Browser fetch/window API unavailable in current runtime';
     return false;
   }
 
-  const ctx = Tone.getContext();
-  const sr = ctx.sampleRate || 48000;
-  if (getCachedDecodedPcm(sr, sample)) return true;
+  if (getCachedDecodedPcm(sample)) return true;
 
-  const cache = getOrCreateSrCache(sr);
-  const existingInflight = cache.inflight.get(sample);
+  const existingInflight = decodedCache.inflight.get(sample);
   if (existingInflight) return existingInflight;
 
   const task = (async () => {
     try {
       const url = `${basePath}/${encodeSampleSubpath(sample)}`;
-      const res = await fetch(url);
+      const res = await fetch(url, signal ? { signal } : undefined);
       if (!res.ok) throw new Error(`HTTP ${res.status} for ${sample}`);
       const contentType = res.headers.get('content-type') ?? '';
       if (contentType.includes('text/html')) {
@@ -218,43 +334,67 @@ async function fetchAndDecodeSample(sample: string, basePath: string): Promise<b
       const bytes = await res.arrayBuffer();
       if (bytes.byteLength < 256) throw new Error(`Empty sample ${sample}`);
 
-      const audioBuf = await ctx.decodeAudioData(bytes);
-      const channels: Float32Array[] = [];
-      for (let c = 0; c < audioBuf.numberOfChannels; c++) {
-        channels.push(new Float32Array(audioBuf.getChannelData(c)));
+      const decodedWav = decodeSalamanderWavPcm(bytes);
+      if (decodedWav) {
+        putCachedDecodedPcm(sample, decodedWav);
+      } else {
+        const ctx = Tone.getContext();
+        const audioBuf = await ctx.decodeAudioData(bytes);
+        const channels: Float32Array[] = [];
+        for (let c = 0; c < audioBuf.numberOfChannels; c++) {
+          channels.push(new Float32Array(audioBuf.getChannelData(c)));
+        }
+        putCachedDecodedPcm(sample, {
+          channels,
+          length: audioBuf.length,
+          sampleRate: audioBuf.sampleRate || ctx.sampleRate || 48000,
+        });
       }
-      putCachedDecodedPcm(sr, sample, { channels, length: audioBuf.length });
       lastSampleFailureReason = null;
       lastSampleStatus = 'ready';
       return true;
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
       lastSampleFailureReason = err instanceof Error ? err.message : `Failed to decode ${sample}`;
       return false;
     } finally {
-      cache.inflight.delete(sample);
+      decodedCache.inflight.delete(sample);
     }
   })();
 
-  cache.inflight.set(sample, task);
+  decodedCache.inflight.set(sample, task);
   return task;
 }
 
 async function fetchAndDecodeBatch(
   samples: ReadonlyArray<string>,
   basePath: string,
+  options?: {
+    signal?: AbortSignal;
+    onProgress?: (completed: number, total: number) => void;
+  },
 ): Promise<number> {
   if (samples.length === 0) return 0;
   let idx = 0;
+  let completed = 0;
   let succeeded = 0;
+  const total = samples.length;
 
-  const workerCount = Math.min(FETCH_CONCURRENCY, samples.length);
+  const workerCount = Math.min(FETCH_CONCURRENCY, total);
   const workers = Array.from({ length: workerCount }, async () => {
-    while (idx < samples.length) {
+    while (idx < total) {
+      if (options?.signal?.aborted) {
+        throw new DOMException('Sample loading canceled', 'AbortError');
+      }
       const current = samples[idx++];
       if (!current) continue;
-      if (await fetchAndDecodeSample(current, basePath)) {
+      if (await fetchAndDecodeSample(current, basePath, options?.signal)) {
         succeeded++;
       }
+      completed++;
+      options?.onProgress?.(completed, total);
     }
   });
 
@@ -277,8 +417,6 @@ export async function prepareSalamanderSamples(
     return false;
   }
 
-  const ctx = Tone.getContext();
-  const sr = ctx.sampleRate || 48000;
   const bank = await ensureSalamanderSfzBank(basePath);
 
   const noteStarterSamples: string[] = [];
@@ -298,7 +436,7 @@ export async function prepareSalamanderSamples(
   }
 
   const allStarter = [...noteStarterSamples, ...auxSamples];
-  if (allStarter.every((s) => Boolean(getCachedDecodedPcm(sr, s)))) {
+  if (allStarter.every((s) => Boolean(getCachedDecodedPcm(s)))) {
     lastSampleStatus = 'ready';
     lastSampleFailureReason = null;
     return true;
@@ -309,7 +447,7 @@ export async function prepareSalamanderSamples(
   starterPreparePromise = (async () => {
     const loadedNotes = await fetchAndDecodeBatch(noteStarterSamples, basePath);
     const loadedAux = await fetchAndDecodeBatch(auxSamples, basePath);
-    if (loadedNotes + loadedAux > 0 || hasAnyDecodedNoteSamples(sr)) {
+    if (loadedNotes + loadedAux > 0 || hasAnyDecodedNoteSamples()) {
       lastSampleStatus = 'ready';
       lastSampleFailureReason = null;
       return true;
@@ -325,15 +463,41 @@ export async function prepareSalamanderSamples(
   }
 }
 
+function pickBalancedLayerSample(
+  bank: SalamanderSfzBank,
+  region: SalamanderNoteRegion,
+): string {
+  if (getCachedDecodedPcm(region.sample)) return region.sample;
+  const anchorRegions = bank.notesByAnchor.get(region.pitchKeycenter);
+  if (!anchorRegions || anchorRegions.length === 0) return region.sample;
+
+  let bestLayer: number = region.velocityLayer;
+  let bestDist = Infinity;
+  for (const tier of BALANCED_VELOCITY_LAYERS) {
+    const d = Math.abs(tier - region.velocityLayer);
+    if (d < bestDist) {
+      bestDist = d;
+      bestLayer = tier;
+    }
+  }
+  const match = anchorRegions.find((r) => r.velocityLayer === bestLayer);
+  return match?.sample ?? region.sample;
+}
+
 /**
- * Pre-fetches and decodes the exact SFZ velocity layers (`v1..v16`),
- * release resonances (`harm*`), and hammer noises (`rel*`) required by a MIDI song,
- * prioritizing note attack samples in chronological song order first.
+ * Pre-fetches and decodes the SFZ velocity layers, release resonances (`harm*`),
+ * and hammer noises (`rel*`) required by a MIDI song, prioritizing note attack
+ * samples in chronological order and using a 4-tier dynamic palette for dense songs
+ * so multi-gigabyte redundant downloads are avoided without losing piano dynamics.
  */
 export async function prepareSalamanderSamplesForNotes(
   notes: ReadonlyArray<AudioPlayableNote>,
   basePath = DEFAULT_SALAMANDER_BASE_PATH,
+  options?: SalamanderPrepareOptions,
 ): Promise<boolean> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Sample loading canceled', 'AbortError');
+  }
   if (typeof fetch !== 'function' || typeof window === 'undefined') {
     lastSampleStatus = 'unavailable-fallback';
     lastSampleFailureReason = 'Browser fetch/window API unavailable in current runtime';
@@ -341,11 +505,13 @@ export async function prepareSalamanderSamplesForNotes(
   }
 
   const bank = await ensureSalamanderSfzBank(basePath);
-  const ctx = Tone.getContext();
-  const sr = ctx.sampleRate || 48000;
+  const quantizeThreshold =
+    options?.quantizeVelocityThreshold ?? DEFAULT_QUANTIZE_ATTACK_THRESHOLD;
+  const includePedalSamples = options?.includePedalSamples ?? true;
 
-  const neededSet = new Set<string>();
-  const attackSamples: string[] = [];
+  const exactAttackRegions: SalamanderNoteRegion[] = [];
+  const exactAttackSet = new Set<string>();
+  const releaseSet = new Set<string>();
   const releaseSamples: string[] = [];
 
   const sortedNotes = [...notes].sort((a, b) => a.time - b.time);
@@ -356,36 +522,62 @@ export async function prepareSalamanderSamplesForNotes(
         ? clamp(note.velocity * note.expressionGain, 0.015, 1)
         : clamp(note.velocity, 0.015, 1);
     const noteRegion = resolveSalamanderNoteRegion(bank, note.midi, vel);
-    if (noteRegion && !neededSet.has(noteRegion.sample)) {
-      neededSet.add(noteRegion.sample);
-      attackSamples.push(noteRegion.sample);
+    if (noteRegion && !exactAttackSet.has(noteRegion.sample)) {
+      exactAttackSet.add(noteRegion.sample);
+      exactAttackRegions.push(noteRegion);
     }
 
+    const holdSec = note.audioDuration ?? note.duration;
     for (const rel of resolveSalamanderReleaseRegions(bank, note.midi, vel)) {
-      if (!neededSet.has(rel.sample)) {
-        neededSet.add(rel.sample);
+      if (rel.kind === 'release-resonance' && (holdSec < 0.04 || note.midi >= 89)) {
+        continue;
+      }
+      if (!releaseSet.has(rel.sample)) {
+        releaseSet.add(rel.sample);
         releaseSamples.push(rel.sample);
       }
     }
   }
 
-  for (const p of bank.pedalRegions) {
-    if (!neededSet.has(p.sample)) {
-      neededSet.add(p.sample);
-      releaseSamples.push(p.sample);
+  if (includePedalSamples) {
+    for (const p of bank.pedalRegions) {
+      if (!releaseSet.has(p.sample)) {
+        releaseSet.add(p.sample);
+        releaseSamples.push(p.sample);
+      }
+    }
+  }
+
+  const uncachedExactCount = exactAttackRegions.reduce(
+    (cnt, r) => (getCachedDecodedPcm(r.sample) ? cnt : cnt + 1),
+    0,
+  );
+  const shouldQuantize = uncachedExactCount > quantizeThreshold;
+
+  const attackSet = new Set<string>();
+  const attackSamples: string[] = [];
+  for (const region of exactAttackRegions) {
+    const chosenSample = shouldQuantize ? pickBalancedLayerSample(bank, region) : region.sample;
+    if (!attackSet.has(chosenSample)) {
+      attackSet.add(chosenSample);
+      attackSamples.push(chosenSample);
     }
   }
 
   const orderedSamples = [...attackSamples, ...releaseSamples];
-  const missing = orderedSamples.filter((s) => !getCachedDecodedPcm(sr, s));
+  const missing = orderedSamples.filter((s) => !getCachedDecodedPcm(s));
   if (missing.length === 0) {
+    options?.onProgress?.(1, 1);
     lastSampleStatus = 'ready';
     lastSampleFailureReason = null;
     return true;
   }
 
-  await fetchAndDecodeBatch(missing, basePath);
-  if (hasAnyDecodedNoteSamples(sr)) {
+  await fetchAndDecodeBatch(missing, basePath, {
+    signal: options?.signal,
+    onProgress: options?.onProgress,
+  });
+  if (hasAnyDecodedNoteSamples()) {
     lastSampleStatus = 'ready';
     lastSampleFailureReason = null;
     return true;
@@ -445,6 +637,11 @@ export class SalamanderGrandInstrument {
 
   private readonly audioBufferCache = new Map<string, AudioBuffer>();
   private readonly fallbackBuffers = new Map<number, AudioBuffer>();
+  private readonly releaseBusFilters = new Map<
+    GainNode,
+    { hammer?: BiquadFilterNode; resonance?: BiquadFilterNode }
+  >();
+  private readonly offlineVoiceFilters = new Map<GainNode, Map<number, BiquadFilterNode | null>>();
   private readonly activeVoices: ActiveVoice[] = [];
   private readonly activeResonanceVoices: ActiveReleaseVoice[] = [];
   private readonly heldLiveVoices = new Map<number, ActiveVoice>();
@@ -462,8 +659,7 @@ export class SalamanderGrandInstrument {
 
   get usingSamples(): boolean {
     if (!this._usingSamples) {
-      const sr = Tone.getContext().sampleRate || 48000;
-      if (hasAnyDecodedNoteSamples(sr)) {
+      if (hasAnyDecodedNoteSamples()) {
         this._usingSamples = true;
         this._sampleBankStatus = 'ready';
         this._sampleFallbackReason = null;
@@ -497,7 +693,7 @@ export class SalamanderGrandInstrument {
 
     const ctx = Tone.getContext();
     const sr = ctx.sampleRate || 48000;
-    this._usingSamples = hasAnyDecodedNoteSamples(sr);
+    this._usingSamples = hasAnyDecodedNoteSamples();
 
     if (this._usingSamples) {
       this._sampleBankStatus = 'ready';
@@ -577,14 +773,12 @@ export class SalamanderGrandInstrument {
   }
 
   getDiagnostics(): SalamanderDiagnostics {
-    const sr = Tone.getContext().sampleRate || 48000;
-    const cache = decodedCacheBySr.get(sr);
     return {
       usingSamples: this.usingSamples,
       sampleBankStatus: this.sampleBankStatus,
       sampleFallbackReason: this.sampleFallbackReason,
-      decodedSampleCount: cache?.entries.size ?? 0,
-      cachedDecodedBytes: cache?.totalBytes ?? 0,
+      decodedSampleCount: decodedCache.entries.size,
+      cachedDecodedBytes: decodedCache.totalBytes,
       activeVoiceCount: this.activeVoices.length,
       activeResonanceVoiceCount: this.activeResonanceVoices.length,
       peakActiveVoices: this.peakActiveVoices,
@@ -643,14 +837,34 @@ export class SalamanderGrandInstrument {
     const cachedBuf = this.audioBufferCache.get(sample);
     if (cachedBuf) return cachedBuf;
 
-    const ctx = Tone.getContext();
-    const sr = ctx.sampleRate || 48000;
-    const pcm = getCachedDecodedPcm(sr, sample);
+    const pcm = getCachedDecodedPcm(sample);
     if (!pcm) return null;
 
-    const buf = ctx.createBuffer(pcm.channels.length, pcm.length, sr);
-    for (let c = 0; c < pcm.channels.length; c++) {
-      buf.getChannelData(c).set(pcm.channels[c]!);
+    const ctx = Tone.getContext();
+    const targetSr = ctx.sampleRate || 48000;
+    const pcmSr = pcm.sampleRate || 48000;
+    let buf: AudioBuffer;
+    try {
+      buf = ctx.createBuffer(pcm.channels.length, pcm.length, pcmSr);
+      for (let c = 0; c < pcm.channels.length; c++) {
+        buf.getChannelData(c).set(pcm.channels[c]!);
+      }
+    } catch {
+      const ratio = pcmSr / targetSr;
+      const outLen = Math.max(1, Math.floor(pcm.length / ratio));
+      buf = ctx.createBuffer(pcm.channels.length, outLen, targetSr);
+      for (let c = 0; c < pcm.channels.length; c++) {
+        const src = pcm.channels[c]!;
+        const dst = buf.getChannelData(c);
+        for (let i = 0; i < outLen; i++) {
+          const pos = i * ratio;
+          const k = Math.floor(pos);
+          const frac = pos - k;
+          const s0 = src[k] ?? 0;
+          const s1 = src[k + 1] ?? s0;
+          dst[i] = s0 + frac * (s1 - s0);
+        }
+      }
     }
     this.audioBufferCache.set(sample, buf);
     return buf;
@@ -693,7 +907,9 @@ export class SalamanderGrandInstrument {
       return { region: exact, buffer: exactBuf, layerCompensation: 1 };
     }
 
-    void fetchAndDecodeSample(exact.sample, this.basePath);
+    if (!Tone.getContext().isOffline) {
+      void fetchAndDecodeSample(exact.sample, this.basePath);
+    }
 
     const anchorLayers = this.sfzBank.notesByAnchor.get(exact.pitchKeycenter) ?? [];
     let bestRegion: SalamanderNoteRegion | null = null;
@@ -911,6 +1127,17 @@ export class SalamanderGrandInstrument {
     this.audioBufferCache.clear();
     this.fallbackBuffers.clear();
     try {
+      for (const entry of this.releaseBusFilters.values()) {
+        entry.hammer?.disconnect();
+        entry.resonance?.disconnect();
+      }
+      this.releaseBusFilters.clear();
+      for (const midiMap of this.offlineVoiceFilters.values()) {
+        for (const f of midiMap.values()) {
+          f?.disconnect();
+        }
+      }
+      this.offlineVoiceFilters.clear();
       for (const bus of this.trackBuses.values()) {
         bus.disconnect();
       }
@@ -993,13 +1220,95 @@ export class SalamanderGrandInstrument {
     } catch {
       // Already stopped
     }
-    try {
-      rv.source.disconnect();
-      rv.filter?.disconnect();
-      rv.gain.disconnect();
-    } catch {
-      // Ignore disconnect errors
+    if (!Tone.getContext().isOffline) {
+      try {
+        rv.source.disconnect();
+        rv.filter?.disconnect();
+        rv.gain.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
     }
+  }
+
+  private getSharedReleaseFilter(
+    ctx: ReturnType<typeof Tone.getContext>,
+    targetBus: GainNode,
+    kind: 'hammer-noise' | 'release-resonance',
+  ): BiquadFilterNode {
+    let entry = this.releaseBusFilters.get(targetBus);
+    if (!entry) {
+      entry = {};
+      this.releaseBusFilters.set(targetBus, entry);
+    }
+    if (kind === 'hammer-noise') {
+      if (!entry.hammer) {
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 115;
+        hp.Q.value = 0.65;
+        hp.connect(targetBus);
+        entry.hammer = hp;
+      }
+      return entry.hammer;
+    }
+    if (!entry.resonance) {
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 95;
+      hp.Q.value = 0.65;
+      hp.connect(targetBus);
+      entry.resonance = hp;
+    }
+    return entry.resonance;
+  }
+
+  private pruneExpiredResonanceVoicesOffline(atTime: number): void {
+    let write = 0;
+    for (let i = 0; i < this.activeResonanceVoices.length; i++) {
+      const rv = this.activeResonanceVoices[i]!;
+      if (!rv.disposed && rv.stoppedAt > atTime) {
+        this.activeResonanceVoices[write++] = rv;
+      } else {
+        rv.disposed = true;
+      }
+    }
+    this.activeResonanceVoices.length = write;
+  }
+
+  private pruneExpiredVoicesOffline(atTime: number): void {
+    let write = 0;
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      const v = this.activeVoices[i]!;
+      if (!v.disposed && (v.stoppedAt === null || v.stoppedAt > atTime)) {
+        this.activeVoices[write++] = v;
+      } else {
+        v.disposed = true;
+      }
+    }
+    this.activeVoices.length = write;
+  }
+
+  private getSharedOfflineVoiceFilter(
+    ctx: ReturnType<typeof Tone.getContext>,
+    clampedMidi: number,
+    targetBus: GainNode,
+  ): BiquadFilterNode | null {
+    if (this.config.diagnosticRawBypass) return null;
+    let busMap = this.offlineVoiceFilters.get(targetBus);
+    if (!busMap) {
+      busMap = new Map();
+      this.offlineVoiceFilters.set(targetBus, busMap);
+    }
+    const existing = busMap.get(clampedMidi);
+    if (existing !== undefined) return existing;
+
+    const filter = this.createVoiceFilter(ctx, clampedMidi);
+    if (filter) {
+      filter.connect(targetBus);
+    }
+    busMap.set(clampedMidi, filter);
+    return filter;
   }
 
   private triggerReleaseLayers(
@@ -1018,6 +1327,11 @@ export class SalamanderGrandInstrument {
     if (releases.length === 0) return;
 
     const ctx = Tone.getContext();
+    if (ctx.isOffline && this.activeResonanceVoices.length > 0) {
+      this.pruneExpiredResonanceVoicesOffline(atTime);
+    }
+
+    const useSharedFilter = !this.config.bypassKeybedThudFilter;
     for (const rel of releases) {
       if (rel.kind === 'hammer-noise' && this.config.bypassReleaseSamples) continue;
       if (rel.kind === 'release-resonance') {
@@ -1054,36 +1368,34 @@ export class SalamanderGrandInstrument {
         src.playbackRate.value = Math.pow(2, (midi - rel.pitchKeycenter) / 12);
       }
 
-      let filter: BiquadFilterNode | null = null;
-      if (!this.config.bypassKeybedThudFilter) {
-        filter = ctx.createBiquadFilter();
-        filter.type = 'highpass';
-        // Remove sub-110 Hz keybed thud from rel* / sub-95 Hz rumble from harm*
-        filter.frequency.value = rel.kind === 'hammer-noise' ? 115 : 95;
-        filter.Q.value = 0.65;
-      }
-
       const g = ctx.createGain();
       g.gain.setValueAtTime(0.0001, atTime);
       g.gain.linearRampToValueAtTime(layerGain, atTime + 0.004);
 
-      if (filter) {
-        src.connect(filter);
-        filter.connect(g);
+      src.connect(g);
+      if (useSharedFilter) {
+        g.connect(this.getSharedReleaseFilter(ctx, targetBus, rel.kind));
       } else {
-        src.connect(g);
+        g.connect(targetBus);
       }
-      g.connect(targetBus);
 
       const dur = Math.min(
         buffer.duration / src.playbackRate.value,
         rel.kind === 'hammer-noise' ? 0.35 : 2.2,
       );
+      const stoppedAt = atTime + dur;
       src.start(atTime);
-      src.stop(atTime + dur);
+      src.stop(stoppedAt);
 
       if (rel.kind === 'release-resonance') {
-        const rv: ActiveReleaseVoice = { midi, source: src, filter, gain: g, disposed: false };
+        const rv: ActiveReleaseVoice = {
+          midi,
+          stoppedAt,
+          source: src,
+          filter: null,
+          gain: g,
+          disposed: false,
+        };
         this.activeResonanceVoices.push(rv);
         if (!ctx.isOffline) {
           src.onended = () => {
@@ -1092,7 +1404,6 @@ export class SalamanderGrandInstrument {
             rv.disposed = true;
             try {
               src.disconnect();
-              filter?.disconnect();
               g.disconnect();
             } catch {
               // Ignore cleanup errors
@@ -1103,7 +1414,6 @@ export class SalamanderGrandInstrument {
         src.onended = () => {
           try {
             src.disconnect();
-            filter?.disconnect();
             g.disconnect();
           } catch {
             // Ignore cleanup errors
@@ -1171,6 +1481,10 @@ export class SalamanderGrandInstrument {
     const softPedal = clamp(expr?.softPedal ?? 0, 0, 1);
     const releaseScale = clamp(expr?.releaseScale ?? 1, 0.5, 4.5);
 
+    if (ctx.isOffline && this.activeVoices.length > 0) {
+      this.pruneExpiredVoicesOffline(startTime);
+    }
+
     if (this.activeVoices.length >= this.maxPolyphony) {
       this.stealVoice(startTime);
     }
@@ -1224,7 +1538,6 @@ export class SalamanderGrandInstrument {
     source.buffer = buffer;
     source.playbackRate.value = pitchRatio;
 
-    const filter = this.createVoiceFilter(ctx, clampedMidi);
     const gain = ctx.createGain();
     const effectiveHold = durationSec !== null ? Math.max(0.035, durationSec) : null;
 
@@ -1252,24 +1565,34 @@ export class SalamanderGrandInstrument {
         ? (this.trackBuses.get(expr.trackIndex) ?? this.inputBus)
         : this.inputBus;
 
-    if (filter) {
-      source.connect(filter);
-      filter.connect(gain);
-    } else {
+    let filter: BiquadFilterNode | null = null;
+    if (ctx.isOffline && !panner) {
+      const sharedFilter = this.getSharedOfflineVoiceFilter(ctx, clampedMidi, targetBus);
       source.connect(gain);
-    }
-    if (panner) {
-      gain.connect(panner);
-      panner.connect(targetBus);
+      gain.connect(sharedFilter ?? targetBus);
     } else {
-      gain.connect(targetBus);
+      filter = this.createVoiceFilter(ctx, clampedMidi);
+      if (filter) {
+        source.connect(filter);
+        filter.connect(gain);
+      } else {
+        source.connect(gain);
+      }
+      if (panner) {
+        gain.connect(panner);
+        panner.connect(targetBus);
+      } else {
+        gain.connect(targetBus);
+      }
     }
 
+    const maxPlaySec = buffer.duration / pitchRatio;
     const voice: ActiveVoice = {
       midi: clampedMidi,
       velocity: vel,
       startedAt: startTime,
       releaseScheduledAt: null,
+      stoppedAt: startTime + maxPlaySec,
       peakGain,
       holdBaseSec: effectiveHold ?? 0.5,
       ampegReleaseSec: region.ampegReleaseSec,
@@ -1281,7 +1604,6 @@ export class SalamanderGrandInstrument {
       disposed: false,
     };
 
-    const maxPlaySec = buffer.duration / pitchRatio;
     if (effectiveHold !== null && !isRaw && !this.config.bypassEnvelopes) {
       const damperSec =
         this.computeDamperReleaseSec(clampedMidi, region.ampegReleaseSec) * releaseScale;
@@ -1289,6 +1611,7 @@ export class SalamanderGrandInstrument {
       const stopAt = Math.min(startTime + maxPlaySec, releaseAt + damperSec + 0.015);
 
       voice.releaseScheduledAt = releaseAt;
+      voice.stoppedAt = stopAt;
       if (releaseAt < startTime + maxPlaySec - 0.01) {
         gain.gain.setValueAtTime(peakGain, releaseAt);
         this.scheduleAcousticRelease(gain.gain, peakGain, releaseAt, damperSec);
@@ -1362,7 +1685,9 @@ export class SalamanderGrandInstrument {
         param.setValueAtTime(Math.max(0.0001, voice.peakGain * 0.72), atTime);
       }
       this.scheduleAcousticRelease(param, voice.peakGain * 0.72, atTime, releaseSec);
-      voice.source.stop(atTime + releaseSec + 0.014);
+      const stopTime = atTime + releaseSec + 0.014;
+      voice.stoppedAt = stopTime;
+      voice.source.stop(stopTime);
 
       if (triggerReleaseAudio && !voice.releaseTriggered && this.usingSamples) {
         voice.releaseTriggered = true;

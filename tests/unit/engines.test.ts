@@ -1935,42 +1935,45 @@ describe('MIDI-to-Audio Faithful Expression & Multi-Format Encoding', () => {
       right[i] = val * 0.9;
     }
 
-    const flac = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'flac', {
-      title: 'Test Piano',
-      bitDepth: 24,
-    });
+    const [flac, wav, mp3, m4a, aac] = await Promise.all([
+      encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'flac', {
+        title: 'Test Piano',
+        bitDepth: 24,
+      }),
+      encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'wav', {
+        title: 'Test Piano',
+        bitDepth: 24,
+      }),
+      encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'mp3', {
+        title: 'Test Piano',
+        bitrateKbps: 320,
+      }),
+      encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'm4a', {
+        title: 'Test Piano',
+        bitrateKbps: 256,
+      }),
+      encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'aac', {
+        title: 'Test Piano',
+        bitrateKbps: 256,
+      }),
+    ]);
+
     expect(flac.lossless).toBe(true);
     expect(flac.fileName).toBe('test-piano.flac');
     expect(String.fromCharCode(...flac.bytes.slice(0, 4))).toBe('fLaC');
 
-    const wav = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'wav', {
-      title: 'Test Piano',
-      bitDepth: 24,
-    });
     expect(wav.lossless).toBe(true);
     expect(wav.fileName).toBe('test-piano.wav');
     expect(String.fromCharCode(...wav.bytes.slice(0, 4))).toBe('RIFF');
     expect(String.fromCharCode(...wav.bytes.slice(8, 12))).toBe('WAVE');
 
-    const mp3 = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'mp3', {
-      title: 'Test Piano',
-      bitrateKbps: 320,
-    });
     expect(mp3.lossless).toBe(false);
     expect(mp3.fileName).toBe('test-piano.mp3');
     expect(mp3.sizeBytes).toBeGreaterThan(2000);
 
-    const m4a = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'm4a', {
-      title: 'Test Piano',
-      bitrateKbps: 256,
-    });
     expect(m4a.fileName).toBe('test-piano.m4a');
     expect(String.fromCharCode(...m4a.bytes.slice(4, 8))).toBe('ftyp');
 
-    const aac = await encodePcmChannelsToAudioArtifact([left, right], sampleRate, 'aac', {
-      title: 'Test Piano',
-      bitrateKbps: 256,
-    });
     expect(aac.fileName).toBe('test-piano.aac');
     // ADTS syncword 0xFFF
     expect(aac.bytes[0]).toBe(0xff);

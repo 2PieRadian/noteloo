@@ -378,8 +378,8 @@ export async function encodePcmChannelsToAudioArtifact(
   output.addAudioTrack(audioSource);
   await output.start();
 
-  // Stream 1-second chunks so encoders maintain steady backpressure and cancellation stays responsive
-  const chunkFrames = Math.min(totalFrames, Math.max(4096, sampleRate));
+  // Stream 4-second chunks to minimize AudioSample/IPC overhead while keeping cancellation responsive
+  const chunkFrames = Math.min(totalFrames, Math.max(16384, sampleRate * 4));
   for (let offset = 0; offset < totalFrames; offset += chunkFrames) {
     if (options.signal?.aborted) {
       await output.cancel();
@@ -480,14 +480,7 @@ export async function convertMidiToAudioFormats(
     throw new DOMException('Conversion canceled', 'AbortError');
   }
 
-  options?.onProgress?.({
-    phase: 'rendering',
-    percent: 18,
-    completedFormats: 0,
-    totalFormats: formats.length,
-    message: `Rendering studio piano performance (${(exportSettings.sampleRate / 1000).toFixed(1).replace(/\.0$/, '')} kHz)...`,
-  });
-
+  const srLabel = `${(exportSettings.sampleRate / 1000).toFixed(1).replace(/\.0$/, '')} kHz`;
   const master = await renderMidiMasterAudio(
     midi,
     effectiveAudioConfig,
@@ -499,6 +492,36 @@ export async function convertMidiToAudioFormats(
       maxPolyphony: 192,
       normalizePeak: exportSettings.normalizePeak,
       preventClipping: exportSettings.preventClipping,
+      signal: options?.signal,
+      onSampleProgress: (loaded, total) => {
+        const pct = 8 + Math.round((loaded / Math.max(1, total)) * 20);
+        options?.onProgress?.({
+          phase: 'preparing',
+          percent: pct,
+          completedFormats: 0,
+          totalFormats: formats.length,
+          message: `Loading studio piano samples (${loaded}/${total})...`,
+        });
+      },
+      onPhaseChange: (phase) => {
+        if (phase === 'rendering') {
+          options?.onProgress?.({
+            phase: 'rendering',
+            percent: 30,
+            completedFormats: 0,
+            totalFormats: formats.length,
+            message: `Rendering studio piano performance (${srLabel})...`,
+          });
+        } else if (phase === 'postprocess') {
+          options?.onProgress?.({
+            phase: 'rendering',
+            percent: 42,
+            completedFormats: 0,
+            totalFormats: formats.length,
+            message: 'Mastering studio audio...',
+          });
+        }
+      },
       ...options?.renderOptions,
     },
   );
@@ -512,37 +535,48 @@ export async function convertMidiToAudioFormats(
     channels.push(master.audioBuffer.getChannelData(c));
   }
 
-  const artifacts: ConvertedAudioArtifact[] = [];
-  for (let i = 0; i < formats.length; i++) {
-    const fmt = formats[i]!;
-    if (options?.signal?.aborted) {
-      throw new DOMException('Conversion canceled', 'AbortError');
-    }
+  const formatLabel = formats.map((f) => f.toUpperCase()).join(', ');
+  options?.onProgress?.({
+    phase: 'encoding',
+    percent: 44,
+    currentFormat: formats[0],
+    completedFormats: 0,
+    totalFormats: formats.length,
+    message:
+      formats.length === 1
+        ? `Encoding ${formatLabel}...`
+        : `Encoding ${formats.length} formats in parallel (${formatLabel})...`,
+  });
 
-    const basePct = 42 + Math.round((i / formats.length) * 54);
-    options?.onProgress?.({
-      phase: 'encoding',
-      percent: basePct,
-      currentFormat: fmt,
-      completedFormats: i,
-      totalFormats: formats.length,
-      message: `Encoding ${fmt.toUpperCase()} (${i + 1}/${formats.length})...`,
-    });
-
-    const artifact = await encodePcmChannelsToAudioArtifact(
-      channels,
-      exportSettings.sampleRate,
-      fmt,
-      {
-        title,
-        bitDepth: exportSettings.bitDepth,
-        bitrateKbps: exportSettings.bitrateKbps,
-        signal: options?.signal,
-        metadataComment: `Noteloo ${effectiveAudioConfig.preset} • ${performanceSummary.totalNotes} notes • Peak ${master.peakDb} dBFS`,
-      },
-    );
-    artifacts.push(artifact);
-  }
+  const metadataComment = `Noteloo ${effectiveAudioConfig.preset} • ${performanceSummary.totalNotes} notes • Peak ${master.peakDb} dBFS`;
+  let completedFormats = 0;
+  const artifacts = await Promise.all(
+    formats.map(async (fmt) => {
+      const artifact = await encodePcmChannelsToAudioArtifact(
+        channels,
+        exportSettings.sampleRate,
+        fmt,
+        {
+          title,
+          bitDepth: exportSettings.bitDepth,
+          bitrateKbps: exportSettings.bitrateKbps,
+          signal: options?.signal,
+          metadataComment,
+        },
+      );
+      completedFormats++;
+      const pct = 44 + Math.round((completedFormats / formats.length) * 52);
+      options?.onProgress?.({
+        phase: 'encoding',
+        percent: pct,
+        currentFormat: fmt,
+        completedFormats,
+        totalFormats: formats.length,
+        message: `Encoded ${fmt.toUpperCase()} (${completedFormats}/${formats.length})`,
+      });
+      return artifact;
+    }),
+  );
 
   options?.onProgress?.({
     phase: 'completed',

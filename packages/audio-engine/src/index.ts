@@ -1,6 +1,5 @@
 import {
   buildTrackGainAutomation,
-  computeMidiAcousticEndTime,
   resolveSustainedAudioNotes,
   type AudioEngineConfig,
   type AudioPlayableNote,
@@ -99,6 +98,7 @@ export {
   DEFAULT_SALAMANDER_BASE_PATH,
   SalamanderGrandInstrument,
   computeSalamanderVelocityGain,
+  decodeSalamanderWavPcm,
   ensureSalamanderSfzBank,
   getLoadedSalamanderSfzBank,
   getSalamanderSampleStatus,
@@ -106,6 +106,7 @@ export {
   prepareSalamanderSamplesForNotes,
   preloadSalamanderSamples,
   type SalamanderDiagnostics,
+  type SalamanderPrepareOptions,
 } from './salamanderGrand.js';
 export {
   SALAMANDER_STARTER_LAYER,
@@ -1152,6 +1153,9 @@ export interface RenderMidiAudioOptions {
   preventClipping?: boolean;
   sampleBasePath?: string;
   salamanderOverrides?: Partial<SalamanderConfig>;
+  signal?: AbortSignal;
+  onSampleProgress?: (completed: number, total: number) => void;
+  onPhaseChange?: (phase: 'samples' | 'rendering' | 'postprocess') => void;
 }
 
 export interface RenderedMasterAudio {
@@ -1235,43 +1239,65 @@ export async function renderMidiMasterAudio(
   sampleRate = 48000,
   options?: RenderMidiAudioOptions,
 ): Promise<RenderedMasterAudio> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Conversion canceled', 'AbortError');
+  }
+
   const rate = Math.min(2, Math.max(0.25, config.playbackRate || 1));
   const sustainOpts = {
     sustainMode: config.sustainMode ?? 'auto',
     sustainAmount: config.sustainAmount ?? 0.65,
   };
 
+  const sustainedNotes = resolveSustainedAudioNotes(midi, sustainOpts);
+  let acousticEnd = midi.duration;
+  if (options?.includeDecayTail) {
+    for (const n of sustainedNotes) {
+      const end = n.time + (n.audioDuration ?? n.duration);
+      if (end > acousticEnd) acousticEnd = end;
+    }
+    const releaseTail = Math.max(0.6, (config.noteRelease ?? 0.38) * 2.2);
+    const reverbTail = config.reverbWet > 0.02 ? 1.4 : 0.4;
+    acousticEnd = Number((acousticEnd + Math.min(3.5, releaseTail + reverbTail)).toFixed(3));
+  }
+
   const effectiveEnd = options?.includeDecayTail
-    ? Math.max(
-        endTime > startTime ? endTime : midi.duration,
-        computeMidiAcousticEndTime(midi, {
-          ...sustainOpts,
-          noteReleaseSec: config.noteRelease,
-          reverbWet: config.reverbWet,
-        }),
-      )
+    ? Math.max(endTime > startTime ? endTime : midi.duration, acousticEnd)
     : Math.max(startTime + 0.5, endTime);
 
   const songSpan = Math.max(0.5, effectiveEnd - startTime);
   const renderDuration = Math.max(0.5, songSpan / rate);
 
-  const audibleNotes = resolveSustainedAudioNotes(midi, sustainOpts).filter((n) => {
+  const audibleNotes = sustainedNotes.filter((n) => {
     const effectiveDur = n.audioDuration ?? n.duration;
     return n.time + effectiveDur >= startTime && n.time <= effectiveEnd;
   });
 
   let usedStudioSamples = false;
+  if (config.preset === 'salamander') {
+    options?.onPhaseChange?.('samples');
+    usedStudioSamples = await prepareSalamanderSamplesForNotes(
+      audibleNotes,
+      options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
+      {
+        includePedalSamples: false,
+        signal: options?.signal,
+        onProgress: options?.onSampleProgress,
+      },
+    );
+    if (options?.signal?.aborted) {
+      throw new DOMException('Conversion canceled', 'AbortError');
+    }
+  }
+
+  options?.onPhaseChange?.('rendering');
 
   const toneBuf = await Tone.Offline(
     async () => {
-      const samplesLoaded =
-        config.preset === 'salamander'
-          ? await prepareSalamanderSamplesForNotes(
-              audibleNotes,
-              options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
-            )
-          : await prepareSamplesForPreset(config.preset, options?.sampleBasePath);
-      usedStudioSamples = samplesLoaded && isGrandPreset(config.preset);
+      if (config.preset !== 'salamander') {
+        const samplesLoaded = await prepareSamplesForPreset(config.preset, options?.sampleBasePath);
+        usedStudioSamples = samplesLoaded && isGrandPreset(config.preset);
+      }
 
       const salCfg = resolveSalamanderConfig(options?.salamanderOverrides);
       const gain = new Tone.Gain(
@@ -1432,6 +1458,11 @@ export async function renderMidiMasterAudio(
     sampleRate,
   );
 
+  if (options?.signal?.aborted) {
+    throw new DOMException('Conversion canceled', 'AbortError');
+  }
+
+  options?.onPhaseChange?.('postprocess');
   const audioBuffer = toneBuf.get()!;
   const stats = postProcessAudioBuffer(audioBuffer, {
     normalizePeak: options?.normalizePeak ?? false,
