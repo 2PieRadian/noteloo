@@ -104,6 +104,7 @@ export interface StudioStoreState {
 
   // Loop & Keyframes & Export
   setLoop: (enabled: boolean, start?: number, end?: number) => void;
+  setKeyframesEnabled: (enabled: boolean) => void;
   addKeyframe: (kf: Omit<Keyframe, 'id'>) => void;
   addKeyframes: (kfs: Omit<Keyframe, 'id'>[]) => void;
   removeKeyframe: (id: string) => void;
@@ -197,6 +198,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         ...project.scene.audio,
       },
       effects: cleanedEffects,
+      keyframesEnabled: project.scene.keyframesEnabled ?? true,
     };
     const normalizedMidi: ParsedMidi | null = project.midi
       ? {
@@ -356,6 +358,7 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         ...DEFAULT_SCENE_CONFIG.environment,
         ...cloned.environment,
       };
+      cloned.keyframesEnabled = s.project.scene.keyframesEnabled ?? true;
       const nextScene = syncScenePressedKeyColors(cloned, s.project.midi);
       const timelineTracks = buildTimelineTracksForProject(
         s.project.midi,
@@ -697,6 +700,23 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
       };
     }),
 
+  setKeyframesEnabled: (enabled) =>
+    set((s) => {
+      if (!s.project) return s;
+      const hist = pushHistory(s);
+      return {
+        ...hist,
+        saveStatus: 'unsaved',
+        project: {
+          ...s.project,
+          scene: {
+            ...s.project.scene,
+            keyframesEnabled: enabled,
+          },
+        },
+      };
+    }),
+
   addKeyframe: (kf) =>
     set((s) => {
       if (!s.project) return s;
@@ -714,6 +734,10 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         saveStatus: 'unsaved',
         project: {
           ...s.project,
+          scene: {
+            ...s.project.scene,
+            keyframesEnabled: true,
+          },
           keyframes: [...filtered, nextKf].sort((a, b) => a.time - b.time),
         },
       };
@@ -739,6 +763,10 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
         saveStatus: 'unsaved',
         project: {
           ...s.project,
+          scene: {
+            ...s.project.scene,
+            keyframesEnabled: true,
+          },
           keyframes: [...filtered, ...created].sort((a, b) => a.time - b.time),
         },
       };

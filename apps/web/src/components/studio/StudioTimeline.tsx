@@ -55,10 +55,11 @@ function MetronomeIcon({ className }: { className?: string }): React.JSX.Element
 }
 
 function formatTimecode(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
-  const ms = Math.floor((sec % 1) * 100);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
+  const totalCs = Math.max(0, Math.round(sec * 100));
+  const m = Math.floor(totalCs / 6000);
+  const s = Math.floor((totalCs % 6000) / 100);
+  const cs = totalCs % 100;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 }
 
 export function StudioTimeline({
@@ -82,6 +83,7 @@ export function StudioTimeline({
   const togglePanel = useStudioStore((s) => s.togglePanel);
   const setTimelineZoom = useStudioStore((s) => s.setTimelineZoom);
   const setLoop = useStudioStore((s) => s.setLoop);
+  const setKeyframesEnabled = useStudioStore((s) => s.setKeyframesEnabled);
   const updateAudio = useStudioStore((s) => s.updateAudio);
   const addKeyframes = useStudioStore((s) => s.addKeyframes);
   const removeKeyframes = useStudioStore((s) => s.removeKeyframes);
@@ -374,6 +376,8 @@ export function StudioTimeline({
     });
   };
 
+  const keyframesEnabled = project.scene.keyframesEnabled ?? true;
+
   return (
     <div className="flex flex-col border-t border-[#292933] bg-[#121216] noteloo-interactive">
       {/* Timeline Transport Header */}
@@ -441,13 +445,14 @@ export function StudioTimeline({
           )}
           {(project.loopEnabled || isCustomLoopRange) && (
             <div
-              className="pointer-events-none absolute inset-y-1 rounded-full transition-colors"
+              className="pointer-events-none absolute top-1/2 z-10 h-2 -translate-y-1/2 rounded-full transition-colors"
               style={{
-                left: `${loopStartPct}%`,
-                width: `${Math.max(0.5, loopEndPct - loopStartPct)}%`,
+                left: `calc(${loopStartPct}% + ${(0.5 - loopStartPct / 100) * 14}px)`,
+                right: `calc(${100 - loopEndPct}% - ${(0.5 - loopEndPct / 100) * 14}px)`,
+                minWidth: '2px',
                 backgroundColor: project.loopEnabled
-                  ? 'rgba(34, 211, 238, 0.25)'
-                  : 'rgba(34, 211, 238, 0.1)',
+                  ? 'rgba(34, 211, 238, 0.3)'
+                  : 'rgba(34, 211, 238, 0.12)',
                 borderLeft: '2px solid #22D3EE',
                 borderRight: '2px solid #22D3EE',
               }}
@@ -457,7 +462,7 @@ export function StudioTimeline({
             value={[clampedSec]}
             min={0}
             max={duration}
-            step={0.05}
+            step={0.01}
             onValueChange={([val]) => {
               if (typeof val === 'number') {
                 seekTo(val);
@@ -798,15 +803,43 @@ export function StudioTimeline({
             Metronome
           </Button>
 
-          <Button
-            size="sm"
-            variant="secondary"
-            className="h-7 gap-1 text-[11px]"
-            onClick={handleAddCameraKeyframe}
-          >
-            <Diamond className="h-3 w-3 text-[#22D3EE]" />
-            Keyframe Camera
-          </Button>
+          <div className="flex items-center rounded-md border border-[#292933] bg-[#0B0B0F] p-0.5">
+            <Button
+              size="sm"
+              variant={keyframesEnabled ? 'cyan' : 'ghost'}
+              className="h-6 px-2 gap-1 text-[11px]"
+              onClick={() => {
+                const next = !keyframesEnabled;
+                setKeyframesEnabled(next);
+                notifyToast(next ? 'Keyframes enabled' : 'Keyframes disabled', {
+                  description: next
+                    ? 'Timeline keyframes are active.'
+                    : 'Your saved keyframes are paused and preserved.',
+                  variant: 'info',
+                });
+              }}
+              aria-pressed={keyframesEnabled}
+              title={
+                keyframesEnabled
+                  ? 'Disable keyframes temporarily without deleting them'
+                  : 'Re-enable saved keyframes'
+              }
+            >
+              {keyframesEnabled ? 'KF On' : 'KF Off'}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 px-2 gap-1 text-[11px] text-[#E4E4E7]"
+              onClick={handleAddCameraKeyframe}
+              title="Anchor current camera angle at playhead"
+            >
+              <Diamond
+                className={`h-3 w-3 ${keyframesEnabled ? 'text-[#22D3EE]' : 'text-[#71717A]'}`}
+              />
+              Keyframe Camera
+            </Button>
+          </div>
 
           <div className="flex items-center gap-1 border-l border-[#292933] pl-2">
             <Button
@@ -840,11 +873,15 @@ export function StudioTimeline({
             style={{ width: `${Math.max(100, timelineZoom * 100)}%` }}
           >
             {/* Time Ruler + Scrubber */}
-            <div
-              onClick={handleRulerClick}
-              className="relative flex h-7 cursor-pointer items-center border-b border-[#292933] bg-[#09090B] px-36"
-            >
-              <div ref={rulerTrackRef} className="relative h-full flex-1">
+            <div className="flex h-7 items-center border-b border-[#292933] bg-[#09090B]">
+              <div className="w-36 shrink-0 border-r border-[#292933] px-3 text-[10px] font-medium text-[#71717A]">
+                Timeline
+              </div>
+              <div
+                ref={rulerTrackRef}
+                onClick={handleRulerClick}
+                className="relative h-full flex-1 cursor-pointer"
+              >
                 {/* A-B Loop Region & Draggable Handles */}
                 {(project.loopEnabled || isCustomLoopRange) && (
                   <>
@@ -883,7 +920,13 @@ export function StudioTimeline({
                 {[0, 0.25, 0.5, 0.75, 1].map((mark) => (
                   <span
                     key={mark}
-                    className="absolute top-1.5 -translate-x-1/2 font-mono text-[10px] text-[#A1A1AA]"
+                    className={`pointer-events-none absolute top-1.5 font-mono text-[10px] text-[#A1A1AA] ${
+                      mark === 0
+                        ? 'translate-x-1'
+                        : mark === 1
+                          ? '-translate-x-full pr-1'
+                          : '-translate-x-1/2'
+                    }`}
                     style={{ left: `${mark * 100}%` }}
                   >
                     {formatTimecode(duration * mark)}
@@ -897,12 +940,14 @@ export function StudioTimeline({
                     <button
                       key={`${group.time.toFixed(2)}-${group.ids[0]}`}
                       type="button"
-                      title={`${label} @ ${formatTimecode(group.time)} (click to remove)`}
+                      title={`${label} @ ${formatTimecode(group.time)}${keyframesEnabled ? '' : ' (disabled)'} (click to remove)`}
                       onClick={(e) => {
                         e.stopPropagation();
                         removeKeyframes(group.ids);
                       }}
-                      className="absolute bottom-0.5 -translate-x-1/2 text-[#22D3EE] hover:text-[#EF4444]"
+                      className={`absolute bottom-0.5 -translate-x-1/2 hover:text-[#EF4444] ${
+                        keyframesEnabled ? 'text-[#22D3EE]' : 'text-[#71717A] opacity-50'
+                      }`}
                       style={{ left: `${(group.time / duration) * 100}%` }}
                     >
                       <Diamond className="h-3 w-3 fill-current" />

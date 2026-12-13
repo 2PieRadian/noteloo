@@ -156,7 +156,8 @@ export function StudioViewport3D({
       const proj = projectRef.current;
       if (renderer) {
         renderer.resetEffects();
-        if (proj && proj.keyframes.length > 0) {
+        const kfEnabled = proj?.scene.keyframesEnabled ?? true;
+        if (proj && kfEnabled && proj.keyframes.length > 0) {
           const hasCamKf = proj.keyframes.some((kf) => kf.property.startsWith('camera.'));
           const resolved = evaluateKeyframesAtTime(proj.scene, proj.keyframes, sec);
           renderer.applyKeyframeOverrides(resolved, hasCamKf);
@@ -188,8 +189,10 @@ export function StudioViewport3D({
           }
         },
         onCameraPoseChange: (pose, committed) => {
+          const kfEnabled = projectRef.current?.scene.keyframesEnabled ?? true;
           const hasCamKf = Boolean(
-            projectRef.current?.keyframes.some((kf) => kf.property.startsWith('camera.')),
+            kfEnabled &&
+              projectRef.current?.keyframes.some((kf) => kf.property.startsWith('camera.')),
           );
           if (isPlayingRef.current && hasCamKf) {
             return;
@@ -202,7 +205,7 @@ export function StudioViewport3D({
       });
       renderer.setQuality(quality);
       renderer.setMidi(initialProj.midi);
-      if (initialProj.keyframes.length > 0) {
+      if ((initialProj.scene.keyframesEnabled ?? true) && initialProj.keyframes.length > 0) {
         const hasCamKf = initialProj.keyframes.some((kf) => kf.property.startsWith('camera.'));
         const resolved = evaluateKeyframesAtTime(initialProj.scene, initialProj.keyframes, 0);
         renderer.applyKeyframeOverrides(resolved, hasCamKf);
@@ -224,31 +227,44 @@ export function StudioViewport3D({
 
     let rafId = 0;
     let lastNow = performance.now();
-    let uiTickAccum = 0;
+    let lastUiReportedTime = -1;
     let fpsAccum = 0;
     let frameCount = 0;
 
     const syncPlaybackBounds = (rawTime: number): number => {
       const proj = projectRef.current;
       if (!proj) return rawTime;
+      const prevTime = songTimeRef.current;
       let nextTime = rawTime;
-      if (proj.loopEnabled && proj.loopEnd > proj.loopStart && nextTime >= proj.loopEnd) {
-        nextTime = proj.loopStart;
-        const idx =
-          midiIndexRef.current ??
-          buildMidiIndex(proj.midi, {
-            sustainMode: proj.scene.audio.sustainMode,
-            sustainAmount: proj.scene.audio.sustainAmount,
-          });
-        audioEngine.seek(nextTime, idx.audioNotes);
-        audioEngine.pumpLookahead();
-        renderer?.resetEffects();
+      let wrapped = false;
+      if (proj.loopEnabled && proj.loopEnd > proj.loopStart) {
+        if (nextTime >= proj.loopEnd) {
+          const span = proj.loopEnd - proj.loopStart;
+          nextTime = proj.loopStart + ((nextTime - proj.loopEnd) % span);
+          const idx =
+            midiIndexRef.current ??
+            buildMidiIndex(proj.midi, {
+              sustainMode: proj.scene.audio.sustainMode,
+              sustainAmount: proj.scene.audio.sustainAmount,
+            });
+          audioEngine.seek(nextTime, idx.audioNotes);
+          audioEngine.pumpLookahead();
+          wrapped = true;
+        } else if (nextTime < prevTime - 0.05) {
+          // audioEngine wrapped internally at the Web Audio clock boundary
+          wrapped = true;
+        }
       } else if (nextTime >= proj.duration) {
         audioEngine.pausePlayback();
         nextTime = proj.duration;
         useStudioStore.getState().setPlaying(false);
       }
       songTimeRef.current = nextTime;
+      if (wrapped) {
+        renderer?.resetEffects();
+        lastUiReportedTime = nextTime;
+        onTimeUiTick?.(nextTime);
+      }
       return nextTime;
     };
 
@@ -270,7 +286,12 @@ export function StudioViewport3D({
         syncPlaybackBounds(audioEngine.getCurrentSongTime());
       }
 
-      if (proj.keyframes.length > 0 && isPlayingRef.current && !userCameraOverrideRef.current) {
+      if (
+        (proj.scene.keyframesEnabled ?? true) &&
+        proj.keyframes.length > 0 &&
+        isPlayingRef.current &&
+        !userCameraOverrideRef.current
+      ) {
         const hasCamKf = proj.keyframes.some((kf) => kf.property.startsWith('camera.'));
         const resolved = evaluateKeyframesAtTime(
           proj.scene,
@@ -286,12 +307,11 @@ export function StudioViewport3D({
         liveKeyVelocitiesRef?.current,
       );
 
-      uiTickAccum += dt;
       fpsAccum += dt;
       frameCount += 1;
 
-      if (uiTickAccum >= 0.08) {
-        uiTickAccum = 0;
+      if (Math.abs(songTimeRef.current - lastUiReportedTime) >= 0.01) {
+        lastUiReportedTime = songTimeRef.current;
         onTimeUiTick?.(songTimeRef.current);
       }
       if (fpsAccum >= 0.75) {
@@ -315,7 +335,8 @@ export function StudioViewport3D({
   // Sync scene config changes without recreating WebGL context
   useEffect(() => {
     if (!project || !rendererRef.current) return;
-    if (project.keyframes.length > 0 && !userCameraOverrideRef.current) {
+    const kfEnabled = project.scene.keyframesEnabled ?? true;
+    if (kfEnabled && project.keyframes.length > 0 && !userCameraOverrideRef.current) {
       const hasCamKf = project.keyframes.some((kf) => kf.property.startsWith('camera.'));
       const resolved = evaluateKeyframesAtTime(
         project.scene,
@@ -327,15 +348,17 @@ export function StudioViewport3D({
         rendererRef.current.applyKeyframeOverrides(resolved, false);
       }
     } else {
+      rendererRef.current.setKeyframeCameraDriving(false);
       rendererRef.current.applySceneConfig(project.scene);
     }
   }, [project?.scene]);
 
-  // Evaluate keyframes immediately when keyframes are added/removed/undone
+  // Evaluate keyframes immediately when keyframes are added/removed/undone or toggled
   useEffect(() => {
     if (!project || !rendererRef.current) return;
     userCameraOverrideRef.current = false;
-    if (project.keyframes.length > 0) {
+    const kfEnabled = project.scene.keyframesEnabled ?? true;
+    if (kfEnabled && project.keyframes.length > 0) {
       const hasCamKf = project.keyframes.some((kf) => kf.property.startsWith('camera.'));
       const resolved = evaluateKeyframesAtTime(
         project.scene,
@@ -347,17 +370,18 @@ export function StudioViewport3D({
       rendererRef.current.setKeyframeCameraDriving(false);
       rendererRef.current.applySceneConfig(project.scene);
     }
-  }, [project?.keyframes]);
+  }, [project?.keyframes, project?.scene.keyframesEnabled]);
 
   useEffect(() => {
+    const kfEnabled = project?.scene.keyframesEnabled ?? true;
     const hasCamKf = Boolean(
-      project?.keyframes.some((kf) => kf.property.startsWith('camera.')),
+      kfEnabled && project?.keyframes.some((kf) => kf.property.startsWith('camera.')),
     );
     if (isPlaying) {
       userCameraOverrideRef.current = false;
     }
     rendererRef.current?.setKeyframePlaybackActive(isPlaying && hasCamKf);
-  }, [isPlaying, project?.keyframes]);
+  }, [isPlaying, project?.keyframes, project?.scene.keyframesEnabled]);
 
   useEffect(() => {
     if (!project || !rendererRef.current) return;

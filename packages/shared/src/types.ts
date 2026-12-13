@@ -519,6 +519,7 @@ export const StudioSceneConfigSchema = z.object({
   environment: EnvironmentConfigSchema,
   effects: z.array(EffectInstanceSchema),
   audio: AudioEngineConfigSchema,
+  keyframesEnabled: z.boolean().optional(),
 });
 export type StudioSceneConfig = z.infer<typeof StudioSceneConfigSchema>;
 

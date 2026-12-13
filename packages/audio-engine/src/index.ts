@@ -687,13 +687,33 @@ export class PianoAudioEngine {
     }
   }
 
+  private wrapLoopIfNeeded(rawSongTime: number, nowAudio: number): number {
+    if (!this.loopRange || rawSongTime < this.loopRange.end) {
+      return rawSongTime;
+    }
+    const span = this.loopRange.end - this.loopRange.start;
+    const wrapped =
+      span > 0
+        ? this.loopRange.start + ((rawSongTime - this.loopRange.end) % span)
+        : this.loopRange.start;
+    this.anchorSongTime = wrapped;
+    this.anchorAudioTime = nowAudio;
+    this.lastScheduledSongTime = wrapped - 0.001;
+    this.grandPiano?.releaseAll();
+    this.synth?.releaseAll();
+    this.scheduledNextIndex = this.findStartIndex(this.activeNotes, wrapped);
+    this.scheduledMetronomeIndex = this.findTimeStartIndex(this.metronomeBeats, wrapped);
+    return wrapped;
+  }
+
   /**
    * Returns current song playback time directly derived from Web Audio Context hardware clock.
    */
   getCurrentSongTime(): number {
     if (!this.isPlaying) return this.anchorSongTime;
     const now = Tone.getContext().currentTime;
-    return this.anchorSongTime + (now - this.anchorAudioTime) * this.playbackRate;
+    const raw = this.anchorSongTime + (now - this.anchorAudioTime) * this.playbackRate;
+    return this.wrapLoopIfNeeded(raw, now);
   }
 
   setPlaybackTickHandler(handler: ((songTime: number) => void) | null): void {
@@ -984,7 +1004,8 @@ export class PianoAudioEngine {
       return;
     }
     const nowAudio = Tone.getContext().currentTime;
-    const songNow = this.anchorSongTime + (nowAudio - this.anchorAudioTime) * this.playbackRate;
+    const rawSongNow = this.anchorSongTime + (nowAudio - this.anchorAudioTime) * this.playbackRate;
+    const songNow = this.wrapLoopIfNeeded(rawSongNow, nowAudio);
     const rawHorizon = songNow + lookaheadSec * this.playbackRate;
     const horizonSong = this.loopRange
       ? Math.min(rawHorizon, this.loopRange.end - 1e-4)

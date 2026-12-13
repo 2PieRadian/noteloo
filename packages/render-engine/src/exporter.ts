@@ -148,7 +148,7 @@ export async function exportProjectVideo(
       }
 
       const songTime = startTime + f * frameDuration;
-      if (project.keyframes.length > 0) {
+      if ((project.scene.keyframesEnabled ?? true) && project.keyframes.length > 0) {
         const resolvedScene = evaluateKeyframesAtTime(
           project.scene,
           project.keyframes,

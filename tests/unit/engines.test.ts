@@ -646,6 +646,14 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
       useStudioStore.getState().project?.keyframes.find((k) => k.property === 'camera.position')?.value,
     ).toEqual([12, 8, 9]);
 
+    // Toggling keyframes off preserves them while disabling playback evaluation
+    useStudioStore.getState().setKeyframesEnabled(false);
+    expect(useStudioStore.getState().project?.scene.keyframesEnabled).toBe(false);
+    expect(useStudioStore.getState().project?.keyframes).toHaveLength(3);
+
+    useStudioStore.getState().setKeyframesEnabled(true);
+    expect(useStudioStore.getState().project?.scene.keyframesEnabled).toBe(true);
+
     // Removing all ids removes the full camera keyframe in one step
     const ids = (useStudioStore.getState().project?.keyframes ?? []).map((k) => k.id);
     useStudioStore.getState().removeKeyframes(ids);

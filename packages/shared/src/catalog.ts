@@ -318,6 +318,7 @@ export const DEFAULT_SCENE_CONFIG: StudioSceneConfig = {
     sustainMode: 'auto',
     sustainAmount: 0.65,
   },
+  keyframesEnabled: true,
 };
 
 export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
