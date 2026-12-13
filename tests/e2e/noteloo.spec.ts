@@ -13,7 +13,7 @@ test.describe('Noteloo Studio Critical User Journeys', () => {
     await expect(page).toHaveURL(/\/dashboard/);
     await expect(page.getByText(/Welcome back/i)).toBeVisible();
 
-    // 3. Open New Studio Project (creates demo MIDI project & loads 3D Studio)
+    // 3. Open New Studio Project (loads clean 3D Studio without auto-creating mock projects)
     await page.getByRole('button', { name: /New Project/i }).click();
     await expect(page).toHaveURL(/\/studio\//);
 
@@ -25,9 +25,11 @@ test.describe('Noteloo Studio Critical User Journeys', () => {
     await expect(page.getByRole('button', { name: /^Export$/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /Keyframe Camera/i })).toBeVisible();
 
-    // Add a camera keyframe and verify undo/redo works
+    // Add a camera keyframe, verify undo/redo works, and save so the project appears in Dashboard
     await page.getByRole('button', { name: /Keyframe Camera/i }).click();
     await expect(page.getByText(/Camera keyframe added/i)).toBeVisible();
+    await page.getByRole('button', { name: /^Save$/i }).click();
+    await expect(page).toHaveURL(/\/studio\/(?!new$)/);
 
     // Open unified Export Studio modal and inspect Video / Audio / MIDI tabs
     await page.getByRole('button', { name: /^Export$/i }).click();
@@ -37,13 +39,13 @@ test.describe('Noteloo Studio Critical User Journeys', () => {
     await page.getByRole('tab', { name: /Audio/i }).click();
     await expect(page.getByText(/Convert MIDI to Studio Audio/i).or(page.getByText(/FLAC/i).first())).toBeVisible();
     await page.getByRole('tab', { name: /MIDI/i }).click();
-    await expect(page.getByRole('button', { name: /Export MIDI \(\.mid\)/i })).toBeVisible();
+    await expect(page.getByText(/Standard MIDI/i)).toBeVisible();
     await page.getByRole('button', { name: /^Close$/i }).click();
 
-    // Navigate back to dashboard & verify project appears
+    // Navigate back to dashboard & verify saved project appears
     await page.getByTitle('Back to Dashboard').click();
     await expect(page).toHaveURL(/\/dashboard/);
-    await expect(page.getByText(/Midnight Nocturne/i).first()).toBeVisible();
+    await expect(page.getByText(/Untitled Studio Project/i).first()).toBeVisible();
 
     // Visit Live MIDI page and test virtual piano strip + 2D 88/61 modes + Live Saved Recordings tab
     await page.getByRole('link', { name: /Live MIDI/i }).click();

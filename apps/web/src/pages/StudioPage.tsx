@@ -1,9 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { PianoAudioEngine } from '@noteloo/audio-engine';
 import { createBlankLocalProject, useStudioStore } from '@noteloo/editor-core';
-import { parseMidiArrayBuffer } from '@noteloo/midi-engine';
-import { DEMO_MIDI_CATALOG, buildDemoMidiBytes } from '@noteloo/shared';
 import {
   Badge,
   Button,
@@ -41,6 +40,7 @@ import { StudioViewport3D } from '../components/studio/StudioViewport3D.js';
 export function StudioPage(): React.JSX.Element {
   const { projectId } = useParams<{ projectId?: string }>();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { user, getToken } = useNotelooAuth();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
 
@@ -54,6 +54,7 @@ export function StudioPage(): React.JSX.Element {
   const leftPanelOpen = useStudioStore((s) => s.leftPanelOpen);
   const rightPanelOpen = useStudioStore((s) => s.rightPanelOpen);
   const loadProject = useStudioStore((s) => s.loadProject);
+  const markProjectPersisted = useStudioStore((s) => s.markProjectPersisted);
   const setSaveStatus = useStudioStore((s) => s.setSaveStatus);
   const setTitle = useStudioStore((s) => s.setTitle);
   const setMidi = useStudioStore((s) => s.setMidi);
@@ -101,12 +102,14 @@ export function StudioPage(): React.JSX.Element {
   }, [audioEngine]);
 
   const loadedRouteKeyRef = useRef<string | null>(null);
+  const savingInFlightRef = useRef(false);
   const apiRef = useRef(api);
   apiRef.current = api;
   const userIdRef = useRef(user?.id);
   userIdRef.current = user?.id;
 
-  // Load or bootstrap project once per route projectId so auth refreshes never reset an active session
+  // Load project for explicit :projectId, or start a clean blank Studio session for /studio/new
+  // without auto-creating hardcoded mock/demo projects in the database.
   useEffect(() => {
     const routeKey = projectId && projectId !== 'new' ? projectId : '__new__';
     if (loadedRouteKeyRef.current === routeKey) {
@@ -119,19 +122,10 @@ export function StudioPage(): React.JSX.Element {
       setLoading(true);
       try {
         if (routeKey === '__new__') {
-          const demo = DEMO_MIDI_CATALOG[0]!;
-          const bytes = buildDemoMidiBytes(demo.id);
-          const parsed = parseMidiArrayBuffer(bytes.buffer.slice(0) as ArrayBuffer, demo.fileName);
-          const created = await apiRef.current.createProject({
-            title: demo.title,
-            description: demo.description,
-            duration: Math.ceil(parsed.duration + 2),
-            midi: parsed,
-          });
+          const blank = createBlankLocalProject(userIdRef.current ?? 'local-user');
           if (!cancelled) {
-            loadedRouteKeyRef.current = created.id;
-            loadProject(created);
-            navigate(`/studio/${created.id}`, { replace: true });
+            loadedRouteKeyRef.current = routeKey;
+            loadProject(blank);
           }
         } else {
           const fetched = await apiRef.current.getProject(routeKey);
@@ -159,32 +153,56 @@ export function StudioPage(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [projectId, loadProject, navigate]);
+  }, [projectId, loadProject]);
 
   // Explicit & Autosave handler
   const saveNow = useCallback(async () => {
     const current = useStudioStore.getState().project;
-    if (!current || current.id.startsWith('local-')) return;
+    if (!current || savingInFlightRef.current) return;
+    savingInFlightRef.current = true;
     setSaveStatus('saving');
     try {
-      const updated = await api.updateProject(current.id, {
-        title: current.title,
-        description: current.description,
-        duration: current.duration,
-        midi: current.midi,
-        scene: current.scene,
-        timelineTracks: current.timelineTracks,
-        keyframes: current.keyframes,
-        loopEnabled: current.loopEnabled,
-        loopStart: current.loopStart,
-        loopEnd: current.loopEnd,
-        exportSettings: current.exportSettings,
-      });
-      setSaveStatus('saved', updated.updatedAt);
+      if (current.id.startsWith('local-')) {
+        const created = await api.createProject({
+          title: current.title,
+          description: current.description,
+          duration: current.duration,
+          midi: current.midi,
+          scene: current.scene,
+          timelineTracks: current.timelineTracks,
+          keyframes: current.keyframes,
+          loopEnabled: current.loopEnabled,
+          loopStart: current.loopStart,
+          loopEnd: current.loopEnd,
+          exportSettings: current.exportSettings,
+        });
+        loadedRouteKeyRef.current = created.id;
+        markProjectPersisted(created);
+        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+        navigate(`/studio/${created.id}`, { replace: true });
+      } else {
+        const updated = await api.updateProject(current.id, {
+          title: current.title,
+          description: current.description,
+          duration: current.duration,
+          midi: current.midi,
+          scene: current.scene,
+          timelineTracks: current.timelineTracks,
+          keyframes: current.keyframes,
+          loopEnabled: current.loopEnabled,
+          loopStart: current.loopStart,
+          loopEnd: current.loopEnd,
+          exportSettings: current.exportSettings,
+        });
+        setSaveStatus('saved', updated.updatedAt);
+        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      }
     } catch {
       setSaveStatus('error');
+    } finally {
+      savingInFlightRef.current = false;
     }
-  }, [api, setSaveStatus]);
+  }, [api, markProjectPersisted, navigate, queryClient, setSaveStatus]);
 
   // Autosave timer when dirty
   useEffect(() => {

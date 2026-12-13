@@ -58,6 +58,7 @@ export interface StudioStoreState {
 
   // Actions
   loadProject: (project: ProjectDocument) => void;
+  markProjectPersisted: (persisted: Pick<ProjectDocument, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => void;
   setSaveStatus: (status: SaveStatus, savedAt?: string) => void;
   setTitle: (title: string) => void;
   setMidi: (midi: ParsedMidi) => void;
@@ -218,6 +219,22 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
       saveStatus,
       lastSavedAt: savedAt ?? s.lastSavedAt,
     })),
+
+  markProjectPersisted: (persisted) =>
+    set((s) => {
+      if (!s.project) return s;
+      return {
+        saveStatus: 'saved',
+        lastSavedAt: persisted.updatedAt,
+        project: {
+          ...s.project,
+          id: persisted.id,
+          userId: persisted.userId,
+          createdAt: persisted.createdAt,
+          updatedAt: persisted.updatedAt,
+        },
+      };
+    }),
 
   setTitle: (title) =>
     set((s) => {
@@ -746,7 +763,7 @@ export function createBlankLocalProject(userId = 'local-user'): ProjectDocument 
   return {
     id: `local-${Date.now()}`,
     userId,
-    title: 'Untitled Piano Studio',
+    title: 'Untitled Studio Project',
     description: '',
     thumbnailGradient: 'from-violet-600/30 via-cyan-500/20 to-zinc-950',
     duration: 30,
