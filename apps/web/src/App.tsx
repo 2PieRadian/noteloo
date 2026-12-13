@@ -8,14 +8,11 @@ import { useNotelooAuth } from './lib/authProvider.js';
 import { ToastViewport } from './lib/toast.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { ConverterPage } from './pages/ConverterPage.js';
-import { EffectsLibraryPage } from './pages/EffectsLibraryPage.js';
 import { LivePage } from './pages/LivePage.js';
 import { LoginPage } from './pages/LoginPage.js';
-import { MarketplacePage } from './pages/MarketplacePage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { SignupPage } from './pages/SignupPage.js';
 import { StudioPage } from './pages/StudioPage.js';
-import { TemplatesPage } from './pages/TemplatesPage.js';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -101,36 +98,6 @@ export function App(): React.JSX.Element {
                   <RequireAuth>
                     <AppShell>
                       <ConverterPage />
-                    </AppShell>
-                  </RequireAuth>
-                }
-              />
-              <Route
-                path="/effects"
-                element={
-                  <RequireAuth>
-                    <AppShell>
-                      <EffectsLibraryPage />
-                    </AppShell>
-                  </RequireAuth>
-                }
-              />
-              <Route
-                path="/templates"
-                element={
-                  <RequireAuth>
-                    <AppShell>
-                      <TemplatesPage />
-                    </AppShell>
-                  </RequireAuth>
-                }
-              />
-              <Route
-                path="/marketplace"
-                element={
-                  <RequireAuth>
-                    <AppShell>
-                      <MarketplacePage />
                     </AppShell>
                   </RequireAuth>
                 }

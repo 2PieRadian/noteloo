@@ -2,11 +2,9 @@ import React, { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  BUILTIN_TEMPLATES,
   DEMO_MIDI_CATALOG,
   buildDemoMidiBytes,
   type ProjectSummary,
-  type StudioTemplate,
   type VisualizerPreset,
 } from '@noteloo/shared';
 import { parseMidiArrayBuffer } from '@noteloo/midi-engine';
@@ -201,31 +199,6 @@ export function DashboardPage(): React.JSX.Element {
       duration: Math.ceil(parsed.duration + 2),
       midi: parsed,
       scene: structuredClone(preset.scene),
-    });
-  };
-
-  const handleLaunchTemplate = async (tpl: StudioTemplate) => {
-    const spec =
-      DEMO_MIDI_CATALOG.find((d) => d.id === tpl.demoMidiId) ?? DEMO_MIDI_CATALOG[0]!;
-    const bytes = buildDemoMidiBytes(spec.id);
-    const parsed = parseMidiArrayBuffer(bytes.buffer.slice(0) as ArrayBuffer, spec.fileName);
-    await createProjectMutation.mutateAsync({
-      title: `${tpl.name}`,
-      description: tpl.description,
-      duration: Math.ceil(parsed.duration + 2),
-      midi: parsed,
-      scene: structuredClone(tpl.scene),
-      exportSettings: {
-        aspectRatio: tpl.aspectRatio,
-        resolution: '1080p',
-        frameRate: 60,
-        includeAudio: true,
-        audioBitrateKbps: 192,
-        videoBitrateMbps: 16,
-        startTime: 0,
-        endTime: Math.ceil(parsed.duration + 2),
-        format: 'mp4',
-      },
     });
   };
 
@@ -652,9 +625,6 @@ export function DashboardPage(): React.JSX.Element {
             <h2 className="font-display text-base font-semibold text-[#E4E4E7]">
               Saved Visualizer Presets
             </h2>
-            <Button variant="ghost" size="sm" onClick={() => navigate('/marketplace')}>
-              Browse Marketplace
-            </Button>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             {(presetsQuery.data ?? []).slice(0, 4).map((preset) => (
@@ -690,33 +660,30 @@ export function DashboardPage(): React.JSX.Element {
         <section className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-base font-semibold text-[#E4E4E7]">
-              Studio Templates & Demo MIDIs
+              Built-in Demo MIDIs
             </h2>
-            <Button variant="ghost" size="sm" onClick={() => navigate('/templates')}>
-              All Templates
-            </Button>
           </div>
           <div className="space-y-2.5">
-            {BUILTIN_TEMPLATES.map((tpl) => (
+            {DEMO_MIDI_CATALOG.map((demo) => (
               <div
-                key={tpl.id}
+                key={demo.id}
                 className="flex items-center justify-between gap-3 rounded-xl border border-[#292933] bg-[#121216] p-3.5"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="truncate text-xs font-semibold text-[#E4E4E7]">
-                      {tpl.name}
+                      {demo.title}
                     </span>
-                    <Badge variant="cyan">{tpl.aspectRatio}</Badge>
+                    <Badge variant="cyan">{demo.bpm} BPM</Badge>
                   </div>
                   <p className="mt-0.5 truncate text-[11px] text-[#A1A1AA]">
-                    {tpl.description}
+                    {demo.description}
                   </p>
                 </div>
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => void handleLaunchTemplate(tpl)}
+                  onClick={() => void handleLaunchDemo(demo.id)}
                 >
                   Open
                 </Button>

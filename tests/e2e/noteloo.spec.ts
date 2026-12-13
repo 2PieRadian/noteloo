@@ -55,17 +55,7 @@ test.describe('Noteloo Studio Critical User Journeys', () => {
     await page.getByRole('tab', { name: /Live Saved Recordings/i }).click();
     await expect(page.getByRole('heading', { name: /Live Saved Recordings/i })).toBeVisible();
 
-    // Visit Effects, Templates, Marketplace, Settings
-    await page.getByRole('link', { name: /Effects/i }).click();
-    await expect(page.getByText(/Visual Effects Engine/i)).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Aurora Particles' })).toBeVisible();
-
-    await page.getByRole('link', { name: /Templates/i }).click();
-    await expect(page.getByText(/YouTube 16:9 Aurora Showcase/i)).toBeVisible();
-
-    await page.getByRole('link', { name: /Marketplace/i }).click();
-    await expect(page.getByText(/Visualizer Preset Marketplace/i)).toBeVisible();
-
+    // Visit Settings
     await page.getByRole('link', { name: /Settings/i }).click();
     await expect(page.getByText(/Studio Settings/i)).toBeVisible();
     await page.getByRole('button', { name: /Save Changes/i }).click();

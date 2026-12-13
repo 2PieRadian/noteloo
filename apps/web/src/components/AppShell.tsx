@@ -4,10 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Show, UserButton } from '@clerk/react';
 import {
   LayoutGrid,
-  Sparkles,
   Piano,
-  Layers,
-  Store,
   Settings,
   Plus,
   LogOut,
@@ -37,9 +34,6 @@ const NAV_ITEMS = [
   { to: '/studio/new', label: 'MIDI Studio', icon: Piano },
   { to: '/converter', label: 'MIDI to Audio', icon: FileAudio },
   { to: '/live', label: 'Live MIDI', icon: Radio },
-  { to: '/effects', label: 'Effects', icon: Sparkles },
-  { to: '/templates', label: 'Templates', icon: Layers },
-  { to: '/marketplace', label: 'Marketplace', icon: Store },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
