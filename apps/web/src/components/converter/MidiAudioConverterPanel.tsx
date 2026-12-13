@@ -381,8 +381,7 @@ export function MidiAudioConverterPanel({
         <Music2 className="mx-auto mb-3 h-8 w-8 text-[#8B5CF6]" />
         <p className="text-sm font-medium text-[#E4E4E7]">No MIDI file loaded yet</p>
         <p className="mt-1 text-xs text-[#A1A1AA]">
-          Upload a `.mid` / `.midi` file or load a built-in demo piece to convert into Lossless FLAC,
-          WAV, MP3, and AAC.
+          Upload or drop a `.mid` / `.midi` file to convert into Lossless FLAC, WAV, MP3, and AAC.
         </p>
       </div>
     );

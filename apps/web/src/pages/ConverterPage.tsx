@@ -3,8 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import { MidiParseError, parseMidiArrayBuffer } from '@noteloo/midi-engine';
 import {
   DEFAULT_SCENE_CONFIG,
-  DEMO_MIDI_CATALOG,
-  buildDemoMidiBytes,
   type AudioEngineConfig,
   type ParsedMidi,
 } from '@noteloo/shared';
@@ -17,7 +15,7 @@ import {
   SelectValue,
   cn,
 } from '@noteloo/ui';
-import { FileAudio, FolderOpen, Piano, Upload } from 'lucide-react';
+import { FileAudio, FolderOpen, Upload } from 'lucide-react';
 import { MidiAudioConverterPanel } from '../components/converter/MidiAudioConverterPanel.js';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
@@ -28,12 +26,8 @@ export function ConverterPage(): React.JSX.Element {
   const { getToken } = useNotelooAuth();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
 
-  const [midi, setMidi] = useState<ParsedMidi>(() => {
-    const spec = DEMO_MIDI_CATALOG[0]!;
-    const bytes = buildDemoMidiBytes(spec.id);
-    return parseMidiArrayBuffer(bytes.buffer.slice(0) as ArrayBuffer, spec.fileName);
-  });
-  const [title, setTitle] = useState<string>(DEMO_MIDI_CATALOG[0]!.title);
+  const [midi, setMidi] = useState<ParsedMidi | null>(null);
+  const [title, setTitle] = useState<string>('');
   const [isDragging, setIsDragging] = useState(false);
   const [audioConfig, setAudioConfig] = useState<AudioEngineConfig>(() => ({
     ...DEFAULT_SCENE_CONFIG.audio,
@@ -65,16 +59,6 @@ export function ConverterPage(): React.JSX.Element {
     }
   };
 
-  const handleLoadDemo = (demoId: string) => {
-    const spec = DEMO_MIDI_CATALOG.find((d) => d.id === demoId);
-    if (!spec) return;
-    const bytes = buildDemoMidiBytes(spec.id);
-    const parsed = parseMidiArrayBuffer(bytes.buffer.slice(0) as ArrayBuffer, spec.fileName);
-    setMidi(parsed);
-    setTitle(spec.title);
-    notifyToast(`Loaded ${spec.title}`, { variant: 'success' });
-  };
-
   const handleLoadProjectMidi = async (projectId: string) => {
     try {
       const proj = await api.getProject(projectId);
@@ -95,21 +79,29 @@ export function ConverterPage(): React.JSX.Element {
   };
 
   const handleToggleTrackMute = (trackIndex: number) => {
-    setMidi((prev) => ({
-      ...prev,
-      tracks: prev.tracks.map((t) =>
-        t.index === trackIndex ? { ...t, muted: !t.muted } : t,
-      ),
-    }));
+    setMidi((prev) =>
+      prev
+        ? {
+            ...prev,
+            tracks: prev.tracks.map((t) =>
+              t.index === trackIndex ? { ...t, muted: !t.muted } : t,
+            ),
+          }
+        : null,
+    );
   };
 
   const handleToggleTrackSolo = (trackIndex: number) => {
-    setMidi((prev) => ({
-      ...prev,
-      tracks: prev.tracks.map((t) =>
-        t.index === trackIndex ? { ...t, solo: !t.solo } : t,
-      ),
-    }));
+    setMidi((prev) =>
+      prev
+        ? {
+            ...prev,
+            tracks: prev.tracks.map((t) =>
+              t.index === trackIndex ? { ...t, solo: !t.solo } : t,
+            ),
+          }
+        : null,
+    );
   };
 
   const projectsWithMidi = (projectsQuery.data ?? []).filter((p) => p.noteCount > 0);
@@ -157,8 +149,8 @@ export function ConverterPage(): React.JSX.Element {
               MIDI to Audio
             </h1>
             <p className="text-xs text-[#A1A1AA]">
-              Drop a `.mid` / `.midi` file or pick a source — rendered locally to FLAC, WAV, MP3,
-              AAC, or OGG.
+              Upload or drop a `.mid` / `.midi` file — rendered locally to FLAC, WAV, MP3, AAC, or
+              OGG.
             </p>
           </div>
         </div>
@@ -168,20 +160,6 @@ export function ConverterPage(): React.JSX.Element {
             <Upload className="h-3.5 w-3.5" />
             Upload MIDI
           </Button>
-
-          <Select onValueChange={handleLoadDemo}>
-            <SelectTrigger className="w-44 h-9 text-xs">
-              <Piano className="mr-1.5 h-3.5 w-3.5 text-[#8B5CF6]" />
-              <SelectValue placeholder="Demo MIDI..." />
-            </SelectTrigger>
-            <SelectContent>
-              {DEMO_MIDI_CATALOG.map((d) => (
-                <SelectItem key={d.id} value={d.id}>
-                  {d.title} ({d.bpm} BPM)
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
 
           {projectsWithMidi.length > 0 && (
             <Select onValueChange={(id) => void handleLoadProjectMidi(id)}>
