@@ -110,6 +110,14 @@ export function StudioViewport3D({
   }, [audioEngine, metronomeEnabled]);
 
   useEffect(() => {
+    audioEngine.setLoopRange(
+      Boolean(project?.loopEnabled),
+      project?.loopStart ?? 0,
+      project?.loopEnd ?? 0,
+    );
+  }, [audioEngine, project?.loopEnabled, project?.loopStart, project?.loopEnd]);
+
+  useEffect(() => {
     void detectGraphicsCapabilities().then(setCaps);
   }, []);
 
@@ -175,9 +183,17 @@ export function StudioViewport3D({
         onContextLost: () => setContextLost(true),
         onContextRestored: () => setContextLost(false),
         onUserCameraInteract: () => {
-          userCameraOverrideRef.current = true;
+          if (!isPlayingRef.current) {
+            userCameraOverrideRef.current = true;
+          }
         },
         onCameraPoseChange: (pose, committed) => {
+          const hasCamKf = Boolean(
+            projectRef.current?.keyframes.some((kf) => kf.property.startsWith('camera.')),
+          );
+          if (isPlayingRef.current && hasCamKf) {
+            return;
+          }
           setLiveCameraPose(pose);
           if (committed) {
             updateCamera({ position: pose.position, target: pose.target });
@@ -225,6 +241,8 @@ export function StudioViewport3D({
             sustainAmount: proj.scene.audio.sustainAmount,
           });
         audioEngine.seek(nextTime, idx.audioNotes);
+        audioEngine.pumpLookahead();
+        renderer?.resetEffects();
       } else if (nextTime >= proj.duration) {
         audioEngine.pausePlayback();
         nextTime = proj.duration;
@@ -332,10 +350,14 @@ export function StudioViewport3D({
   }, [project?.keyframes]);
 
   useEffect(() => {
+    const hasCamKf = Boolean(
+      project?.keyframes.some((kf) => kf.property.startsWith('camera.')),
+    );
     if (isPlaying) {
       userCameraOverrideRef.current = false;
     }
-  }, [isPlaying]);
+    rendererRef.current?.setKeyframePlaybackActive(isPlaying && hasCamKf);
+  }, [isPlaying, project?.keyframes]);
 
   useEffect(() => {
     if (!project || !rendererRef.current) return;

@@ -35,7 +35,8 @@ const KEYBOARD_SHORTCUTS = [
   { key: 'Ctrl / Cmd + Z', action: 'Undo last scene or keyframe change' },
   { key: 'Ctrl / Cmd + Shift + Z', action: 'Redo scene or keyframe change' },
   { key: 'Ctrl / Cmd + S', action: 'Save project immediately' },
-  { key: 'L', action: 'Toggle loop range playback' },
+  { key: 'L', action: 'Toggle A-B loop playback' },
+  { key: '[ / ]', action: 'Set A-B loop Start (A) / End (B) at playhead' },
   { key: 'F', action: 'Toggle fullscreen 3D viewport' },
 ];
 

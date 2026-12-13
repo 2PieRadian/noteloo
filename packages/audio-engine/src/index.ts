@@ -336,6 +336,7 @@ export class PianoAudioEngine {
   private scheduledNextIndex = 0;
   private lastScheduledSongTime = -Infinity;
   private activeNotes: AudioPlayableNote[] = [];
+  private loopRange: { enabled: boolean; start: number; end: number } | null = null;
   private sustainDown = false;
   private pedalSustainDown = false;
   private configSustainLatch = false;
@@ -970,6 +971,10 @@ export class PianoAudioEngine {
     this.playbackRate = rate;
   }
 
+  setLoopRange(enabled: boolean, start: number, end: number): void {
+    this.loopRange = enabled && end > start ? { enabled: true, start, end } : null;
+  }
+
   /**
    * Lookahead audio scheduler called from animation frame / interval.
    * Schedules notes directly onto the Web Audio clock 140ms ahead for rock-solid timing.
@@ -980,7 +985,10 @@ export class PianoAudioEngine {
     }
     const nowAudio = Tone.getContext().currentTime;
     const songNow = this.anchorSongTime + (nowAudio - this.anchorAudioTime) * this.playbackRate;
-    const horizonSong = songNow + lookaheadSec * this.playbackRate;
+    const rawHorizon = songNow + lookaheadSec * this.playbackRate;
+    const horizonSong = this.loopRange
+      ? Math.min(rawHorizon, this.loopRange.end - 1e-4)
+      : rawHorizon;
 
     while (this.scheduledNextIndex < this.activeNotes.length) {
       const note = this.activeNotes[this.scheduledNextIndex]!;

@@ -15,6 +15,7 @@ import {
   SelectItem,
   SelectTrigger,
   Slider,
+  Switch,
 } from '@noteloo/ui';
 import {
   ChevronDown,
@@ -110,11 +111,24 @@ export function StudioTimeline({
   const clampedSec = Math.min(duration, Math.max(0, currentSecDisplay));
 
   const seekBarRef = useRef<HTMLDivElement>(null);
+  const rulerTrackRef = useRef<HTMLDivElement>(null);
   const currentTimeRef = useRef(clampedSec);
   currentTimeRef.current = clampedSec;
 
   const [hoverPreview, setHoverPreview] = useState<{ sec: number; pct: number } | null>(null);
   const [tempoOpen, setTempoOpen] = useState(false);
+  const [loopPopoverOpen, setLoopPopoverOpen] = useState(false);
+
+  const loopMax = Math.max(0.5, project?.duration ?? duration);
+  const loopMinSpan = Math.min(0.25, loopMax);
+  const loopStart = Math.max(
+    0,
+    Math.min(loopMax - loopMinSpan, project?.loopStart ?? 0),
+  );
+  const loopEnd = Math.max(
+    loopStart + loopMinSpan,
+    Math.min(loopMax, (project?.loopEnd ?? 0) > (project?.loopStart ?? 0) ? (project?.loopEnd ?? loopMax) : loopMax),
+  );
 
   const midiBpmAtPlayhead = useMemo(
     () => getMidiBpmAtTime(project?.midi ?? null, clampedSec),
@@ -157,6 +171,75 @@ export function StudioTimeline({
     [duration, onSeek, setPlayheadSec],
   );
 
+  const getAnchorSec = useCallback(() => {
+    const raw = isPlaying ? currentTimeRef.current : useStudioStore.getState().playheadSec;
+    return Number(Math.min(loopMax, Math.max(0, raw)).toFixed(2));
+  }, [isPlaying, loopMax]);
+
+  const handleSetLoopA = useCallback(() => {
+    const a = Math.min(loopMax - loopMinSpan, getAnchorSec());
+    const b =
+      loopEnd <= a + loopMinSpan
+        ? Math.min(loopMax, Math.max(a + loopMinSpan, a + 4))
+        : loopEnd;
+    setLoop(true, a, b);
+    notifyToast('Loop A set', {
+      description: `${formatTimecode(a)} → ${formatTimecode(b)}`,
+      variant: 'success',
+    });
+  }, [getAnchorSec, loopEnd, loopMax, loopMinSpan, setLoop]);
+
+  const handleSetLoopB = useCallback(() => {
+    const b = Math.max(loopMinSpan, getAnchorSec());
+    const a =
+      loopStart >= b - loopMinSpan
+        ? Math.max(0, Math.min(b - loopMinSpan, b - 4))
+        : loopStart;
+    setLoop(true, a, b);
+    notifyToast('Loop B set', {
+      description: `${formatTimecode(a)} → ${formatTimecode(b)}`,
+      variant: 'success',
+    });
+  }, [getAnchorSec, loopMinSpan, loopStart, setLoop]);
+
+  const handleResetLoop = useCallback(() => {
+    setLoop(false, 0, loopMax);
+    notifyToast('A-B loop reset', {
+      description: 'Restored full track range',
+      variant: 'info',
+    });
+  }, [loopMax, setLoop]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key.toLowerCase() === 'l') {
+        const proj = useStudioStore.getState().project;
+        if (!proj) return;
+        e.preventDefault();
+        setLoop(!proj.loopEnabled);
+      } else if (e.key === '[') {
+        e.preventDefault();
+        handleSetLoopA();
+      } else if (e.key === ']') {
+        e.preventDefault();
+        handleSetLoopB();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSetLoopA, handleSetLoopB, setLoop]);
+
   useEffect(() => {
     const el = seekBarRef.current;
     if (!el) return;
@@ -175,6 +258,37 @@ export function StudioTimeline({
   if (!project) return <div />;
 
   const playheadPct = Math.min(100, Math.max(0, (clampedSec / duration) * 100));
+  const loopStartPct = Math.min(100, Math.max(0, (loopStart / duration) * 100));
+  const loopEndPct = Math.min(100, Math.max(loopStartPct, (loopEnd / duration) * 100));
+  const isCustomLoopRange = loopStart > 0.05 || loopEnd < loopMax - 0.05;
+
+  const startDragLoopMarker = (which: 'A' | 'B', e: React.PointerEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const updateFromClientX = (clientX: number) => {
+      const el = rulerTrackRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+      const sec = Number((ratio * duration).toFixed(2));
+      if (which === 'A') {
+        const nextA = Math.min(loopEnd - loopMinSpan, Math.max(0, sec));
+        setLoop(true, nextA, loopEnd);
+      } else {
+        const nextB = Math.max(loopStart + loopMinSpan, Math.min(loopMax, sec));
+        setLoop(true, loopStart, nextB);
+      }
+    };
+    updateFromClientX(e.clientX);
+    const onMove = (ev: PointerEvent) => updateFromClientX(ev.clientX);
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const handleTogglePlay = async () => {
     if (isPlaying) {
@@ -189,7 +303,14 @@ export function StudioTimeline({
       });
       audioEngine.setActiveNotes(idx.audioNotes);
       await audioEngine.ensureStarted(project.scene.audio);
-      const startAt = currentSecDisplay >= duration ? 0 : currentSecDisplay;
+      let startAt = currentSecDisplay >= duration ? 0 : currentSecDisplay;
+      if (project.loopEnabled && loopEnd > loopStart) {
+        if (startAt < loopStart || startAt >= loopEnd) {
+          startAt = loopStart;
+          onSeek(startAt);
+          setPlayheadSec(startAt);
+        }
+      }
       audioEngine.startPlayback(idx.audioNotes, startAt, project.scene.audio.playbackRate);
       setPlaying(true);
     }
@@ -318,6 +439,20 @@ export function StudioTimeline({
               {formatTimecode(hoverPreview.sec)}
             </div>
           )}
+          {(project.loopEnabled || isCustomLoopRange) && (
+            <div
+              className="pointer-events-none absolute inset-y-1 rounded-full transition-colors"
+              style={{
+                left: `${loopStartPct}%`,
+                width: `${Math.max(0.5, loopEndPct - loopStartPct)}%`,
+                backgroundColor: project.loopEnabled
+                  ? 'rgba(34, 211, 238, 0.25)'
+                  : 'rgba(34, 211, 238, 0.1)',
+                borderLeft: '2px solid #22D3EE',
+                borderRight: '2px solid #22D3EE',
+              }}
+            />
+          )}
           <Slider
             value={[clampedSec]}
             min={0}
@@ -334,15 +469,195 @@ export function StudioTimeline({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant={project.loopEnabled ? 'cyan' : 'ghost'}
-            className="h-7 px-2 gap-1 text-[11px]"
-            onClick={() => setLoop(!project.loopEnabled)}
-          >
-            <Repeat className="h-3 w-3" />
-            Loop
-          </Button>
+          <div className="flex items-center rounded-md border border-[#292933] bg-[#0B0B0F] p-0.5">
+            <Button
+              size="sm"
+              variant={project.loopEnabled ? 'cyan' : 'ghost'}
+              className="h-6 px-2 gap-1 text-[11px]"
+              onClick={() => setLoop(!project.loopEnabled)}
+              title="Toggle A-B loop playback (L)"
+              aria-pressed={project.loopEnabled}
+            >
+              <Repeat className="h-3 w-3" />
+              {isCustomLoopRange ? 'A-B' : 'Loop'}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 px-1.5 font-mono text-[10px] text-[#22D3EE] hover:text-[#22D3EE]"
+              onClick={handleSetLoopA}
+              title="Set Loop Start (A) at playhead ([)"
+            >
+              A
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 px-1.5 font-mono text-[10px] text-[#22D3EE] hover:text-[#22D3EE]"
+              onClick={handleSetLoopB}
+              title="Set Loop End (B) at playhead (])"
+            >
+              B
+            </Button>
+            <Popover open={loopPopoverOpen} onOpenChange={setLoopPopoverOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-6 px-1.5 font-mono text-[10px] text-[#A1A1AA] hover:text-[#E4E4E7]"
+                  title="Edit A-B loop start and end times"
+                >
+                  {formatTimecode(loopStart)}–{formatTimecode(loopEnd)}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-72 space-y-3 p-3 noteloo-interactive">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="font-display text-xs font-semibold text-[#E4E4E7]">
+                      A-B Loop Range
+                    </p>
+                    <p className="text-[10px] text-[#A1A1AA]">
+                      Repeat a section between A and B. Shortcuts: L, [, ]
+                    </p>
+                  </div>
+                  <Switch
+                    aria-label="Enable A-B loop"
+                    checked={project.loopEnabled}
+                    onCheckedChange={(checked) => setLoop(checked)}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono font-semibold text-[#22D3EE]">
+                      A (Start): {formatTimecode(loopStart)}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-5 px-1.5 font-mono text-[10px]"
+                        onClick={() =>
+                          setLoop(project.loopEnabled, Math.max(0, loopStart - 0.5), loopEnd)
+                        }
+                      >
+                        -0.5s
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-5 px-1.5 font-mono text-[10px]"
+                        onClick={() =>
+                          setLoop(
+                            project.loopEnabled,
+                            Math.min(loopEnd - loopMinSpan, loopStart + 0.5),
+                            loopEnd,
+                          )
+                        }
+                      >
+                        +0.5s
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-5 px-1.5 text-[10px]"
+                        onClick={handleSetLoopA}
+                      >
+                        Playhead
+                      </Button>
+                    </div>
+                  </div>
+                  <Slider
+                    aria-label="Loop A start time"
+                    min={0}
+                    max={Math.max(0.05, loopEnd - loopMinSpan)}
+                    step={0.05}
+                    value={[loopStart]}
+                    onValueChange={([v]) => {
+                      if (typeof v === 'number') {
+                        setLoop(true, v, loopEnd);
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-mono font-semibold text-[#22D3EE]">
+                      B (End): {formatTimecode(loopEnd)}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-5 px-1.5 font-mono text-[10px]"
+                        onClick={() =>
+                          setLoop(
+                            project.loopEnabled,
+                            loopStart,
+                            Math.max(loopStart + loopMinSpan, loopEnd - 0.5),
+                          )
+                        }
+                      >
+                        -0.5s
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-5 px-1.5 font-mono text-[10px]"
+                        onClick={() =>
+                          setLoop(project.loopEnabled, loopStart, Math.min(loopMax, loopEnd + 0.5))
+                        }
+                      >
+                        +0.5s
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-5 px-1.5 text-[10px]"
+                        onClick={handleSetLoopB}
+                      >
+                        Playhead
+                      </Button>
+                    </div>
+                  </div>
+                  <Slider
+                    aria-label="Loop B end time"
+                    min={Math.min(loopMax - 0.05, loopStart + loopMinSpan)}
+                    max={loopMax}
+                    step={0.05}
+                    value={[loopEnd]}
+                    onValueChange={([v]) => {
+                      if (typeof v === 'number') {
+                        setLoop(true, loopStart, v);
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between border-t border-[#292933] pt-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 text-[10px]"
+                    onClick={() => seekTo(loopStart)}
+                  >
+                    Jump to A
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 gap-1 text-[10px]"
+                    disabled={!project.loopEnabled && !isCustomLoopRange}
+                    onClick={handleResetLoop}
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    Reset Full
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
 
           <Popover open={tempoOpen} onOpenChange={setTempoOpen}>
             <PopoverTrigger asChild>
@@ -529,7 +844,42 @@ export function StudioTimeline({
               onClick={handleRulerClick}
               className="relative flex h-7 cursor-pointer items-center border-b border-[#292933] bg-[#09090B] px-36"
             >
-              <div className="relative h-full flex-1">
+              <div ref={rulerTrackRef} className="relative h-full flex-1">
+                {/* A-B Loop Region & Draggable Handles */}
+                {(project.loopEnabled || isCustomLoopRange) && (
+                  <>
+                    <div
+                      className="pointer-events-none absolute inset-y-0 border-x border-[#22D3EE]/70"
+                      style={{
+                        left: `${loopStartPct}%`,
+                        width: `${Math.max(0.5, loopEndPct - loopStartPct)}%`,
+                        backgroundColor: project.loopEnabled
+                          ? 'rgba(34, 211, 238, 0.16)'
+                          : 'rgba(34, 211, 238, 0.06)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onPointerDown={(e) => startDragLoopMarker('A', e)}
+                      onClick={(e) => e.stopPropagation()}
+                      title={`Drag Loop A (${formatTimecode(loopStart)})`}
+                      className="absolute top-0 z-10 flex h-3.5 -translate-x-1/2 cursor-ew-resize items-center rounded-b bg-[#22D3EE] px-1 font-mono text-[9px] font-bold text-[#09090B] shadow hover:bg-[#67E8F9]"
+                      style={{ left: `${loopStartPct}%` }}
+                    >
+                      A
+                    </button>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => startDragLoopMarker('B', e)}
+                      onClick={(e) => e.stopPropagation()}
+                      title={`Drag Loop B (${formatTimecode(loopEnd)})`}
+                      className="absolute top-0 z-10 flex h-3.5 -translate-x-1/2 cursor-ew-resize items-center rounded-b bg-[#22D3EE] px-1 font-mono text-[9px] font-bold text-[#09090B] shadow hover:bg-[#67E8F9]"
+                      style={{ left: `${loopEndPct}%` }}
+                    >
+                      B
+                    </button>
+                  </>
+                )}
                 {[0, 0.25, 0.5, 0.75, 1].map((mark) => (
                   <span
                     key={mark}

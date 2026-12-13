@@ -652,6 +652,27 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(useStudioStore.getState().project?.keyframes).toHaveLength(0);
   });
 
+  it('normalizes and updates A-B loop bounds cleanly across setLoop and loadProject', () => {
+    const proj = createBlankLocalProject('u-ab-loop');
+    proj.duration = 24;
+    proj.loopStart = 18;
+    proj.loopEnd = 10; // inverted on load -> should recover cleanly
+    useStudioStore.getState().loadProject(proj);
+
+    expect(useStudioStore.getState().project?.loopStart).toBe(18);
+    expect(useStudioStore.getState().project?.loopEnd).toBe(24);
+
+    useStudioStore.getState().setLoop(true, 4.256, 12.754);
+    expect(useStudioStore.getState().project?.loopEnabled).toBe(true);
+    expect(useStudioStore.getState().project?.loopStart).toBe(4.26);
+    expect(useStudioStore.getState().project?.loopEnd).toBe(12.75);
+
+    // Clamps minimum 0.25s span and duration upper bound
+    useStudioStore.getState().setLoop(true, 23.9, 25);
+    expect(useStudioStore.getState().project?.loopStart).toBe(23.75);
+    expect(useStudioStore.getState().project?.loopEnd).toBe(24);
+  });
+
   it('computes export dimensions across aspect ratios and resolutions', () => {
     expect(resolveExportDimensions('16:9', '1080p')).toEqual({ width: 1920, height: 1080 });
     expect(resolveExportDimensions('9:16', '1080p')).toEqual({ width: 1080, height: 1920 });

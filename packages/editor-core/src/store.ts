@@ -116,6 +116,27 @@ export interface StudioStoreState {
 }
 
 const MAX_HISTORY = 40;
+const MIN_LOOP_SPAN_SEC = 0.25;
+
+function normalizeLoopBounds(
+  duration: number,
+  rawStart: number,
+  rawEnd: number,
+): { loopStart: number; loopEnd: number } {
+  const maxDur = Math.max(MIN_LOOP_SPAN_SEC, Number.isFinite(duration) ? duration : 30);
+  const start = Math.max(
+    0,
+    Math.min(maxDur - MIN_LOOP_SPAN_SEC, Number.isFinite(rawStart) ? rawStart : 0),
+  );
+  const end = Math.max(
+    start + MIN_LOOP_SPAN_SEC,
+    Math.min(maxDur, Number.isFinite(rawEnd) ? rawEnd : maxDur),
+  );
+  return {
+    loopStart: Number(start.toFixed(2)),
+    loopEnd: Number(end.toFixed(2)),
+  };
+}
 
 const LEGACY_DEFAULT_EFFECT_IDS = new Set([
   'fx-neon-trails',
@@ -214,8 +235,20 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
           }
         : cleanedTrack;
     });
+    const normalizedLoop = normalizeLoopBounds(
+      project.duration,
+      project.loopStart ?? 0,
+      project.loopEnd > (project.loopStart ?? 0) ? project.loopEnd : project.duration,
+    );
     set({
-      project: { ...project, midi: normalizedMidi, scene: syncedScene, timelineTracks },
+      project: {
+        ...project,
+        midi: normalizedMidi,
+        scene: syncedScene,
+        timelineTracks,
+        loopStart: normalizedLoop.loopStart,
+        loopEnd: normalizedLoop.loopEnd,
+      },
       saveStatus: 'saved',
       lastSavedAt: project.updatedAt,
       liveCameraPose: null,
@@ -275,7 +308,8 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
           scene: syncedScene,
           duration,
           timelineTracks,
-          loopEnd: Math.min(duration, Math.max(8, duration)),
+          loopStart: 0,
+          loopEnd: duration,
           exportSettings: {
             ...s.project.exportSettings,
             startTime: 0,
@@ -647,13 +681,18 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   setLoop: (enabled, start, end) =>
     set((s) => {
       if (!s.project) return s;
+      const nextBounds = normalizeLoopBounds(
+        s.project.duration,
+        start ?? s.project.loopStart,
+        end ?? s.project.loopEnd,
+      );
       return {
         saveStatus: 'unsaved',
         project: {
           ...s.project,
           loopEnabled: enabled,
-          loopStart: start ?? s.project.loopStart,
-          loopEnd: end ?? s.project.loopEnd,
+          loopStart: nextBounds.loopStart,
+          loopEnd: nextBounds.loopEnd,
         },
       };
     }),

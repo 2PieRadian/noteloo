@@ -924,6 +924,7 @@ export class NotelooSceneRenderer {
   private onUserCameraInteractCb?: () => void;
   private onCameraPoseChangeCb?: (pose: CameraPose, committed: boolean) => void;
   private keyframeCameraDriving = false;
+  private keyframePlaybackActive = false;
   private userInteracting = false;
   private pendingCameraCommit = false;
   private applyingConfig = false;
@@ -1013,16 +1014,25 @@ export class NotelooSceneRenderer {
       this.controls.maxDistance = 38;
 
       this.controls.addEventListener('start', () => {
+        if (this.keyframePlaybackActive) return;
         this.userInteracting = true;
         this.pendingCameraCommit = true;
         this.keyframeCameraDriving = false;
         this.onUserCameraInteractCb?.();
       });
       this.controls.addEventListener('change', () => {
-        if (!this.controls || this.keyframeCameraDriving || this.applyingConfig) return;
+        if (
+          !this.controls ||
+          this.keyframePlaybackActive ||
+          this.keyframeCameraDriving ||
+          this.applyingConfig
+        ) {
+          return;
+        }
         this.onCameraPoseChangeCb?.(this.getLiveCameraPose(), false);
       });
       this.controls.addEventListener('end', () => {
+        if (this.keyframePlaybackActive) return;
         this.userInteracting = false;
         this.pendingCameraCommit = true;
         if (this.controls) {
@@ -1559,7 +1569,7 @@ export class NotelooSceneRenderer {
     this.pianoGroup.visible = !is2D;
     this.piano2DGroup.visible = is2D;
     if (this.controls) {
-      this.controls.enabled = !is2D;
+      this.controls.enabled = !is2D && !this.keyframePlaybackActive;
     }
 
     // Piano chassis & materials
@@ -1814,6 +1824,21 @@ export class NotelooSceneRenderer {
    */
   setKeyframeCameraDriving(driving: boolean): void {
     this.keyframeCameraDriving = driving;
+  }
+
+  /**
+   * Locks OrbitControls during active camera-keyframe playback so wheel/drag cannot cancel playback.
+   */
+  setKeyframePlaybackActive(active: boolean): void {
+    this.keyframePlaybackActive = active;
+    if (active) {
+      this.userInteracting = false;
+      this.pendingCameraCommit = false;
+    }
+    if (this.controls) {
+      const is2D = this.config.camera.projection === '2d';
+      this.controls.enabled = !is2D && !active;
+    }
   }
 
   /**
