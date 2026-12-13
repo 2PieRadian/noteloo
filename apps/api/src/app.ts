@@ -1,4 +1,3 @@
-import { clerkPlugin } from '@clerk/fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
@@ -103,13 +102,9 @@ export async function buildApiServer(opts: AppServerOptions = {}): Promise<{
     timeWindow: '1 minute',
   });
 
-  const clerkPluginRegistered = Boolean(opts.clerkSecretKey && opts.clerkPublishableKey);
-  if (clerkPluginRegistered) {
-    await app.register(clerkPlugin, {
-      secretKey: opts.clerkSecretKey,
-      publishableKey: opts.clerkPublishableKey,
-    });
-  }
+  // API routes authenticate Bearer tokens / __session JWTs directly in authenticateClerkRequest
+  // without clerkPlugin's browser handshake middleware (which would 307-redirect SPA fetch calls).
+  const clerkPluginRegistered = false;
 
   const repo = createRepository(opts.databaseUrl, opts.localDbPath);
   const storage = new AssetStorageService({

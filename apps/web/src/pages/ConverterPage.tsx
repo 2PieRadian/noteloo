@@ -23,7 +23,7 @@ import { notifyToast } from '../lib/toast.js';
 
 export function ConverterPage(): React.JSX.Element {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const { getToken } = useNotelooAuth();
+  const { isLoaded, isSignedIn, user, getToken } = useNotelooAuth();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
 
   const [midi, setMidi] = useState<ParsedMidi | null>(null);
@@ -37,8 +37,9 @@ export function ConverterPage(): React.JSX.Element {
   }));
 
   const projectsQuery = useQuery({
-    queryKey: ['projects'],
+    queryKey: ['projects', user?.id ?? 'anon'],
     queryFn: api.listProjects,
+    enabled: isLoaded && isSignedIn && Boolean(user?.id),
   });
 
   const handleMidiFile = async (file: File) => {

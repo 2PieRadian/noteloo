@@ -22,12 +22,24 @@ export class ApiError extends Error {
   }
 }
 
-async function apiRequest<T>(
+export type GetTokenFn = (options?: { skipCache?: boolean }) => Promise<string | null>;
+
+async function resolveAuthToken(
+  getToken: GetTokenFn,
+  options?: { skipCache?: boolean },
+): Promise<string | null> {
+  try {
+    return await getToken(options);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWithToken(
   path: string,
-  getToken: () => Promise<string | null>,
+  token: string | null,
   init?: RequestInit,
-): Promise<T> {
-  const token = await getToken();
+): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (!headers.has('Content-Type') && init?.body) {
     headers.set('Content-Type', 'application/json');
@@ -35,8 +47,28 @@ async function apiRequest<T>(
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
+  return fetch(path, { ...init, headers });
+}
 
-  const res = await fetch(path, { ...init, headers });
+async function apiRequest<T>(
+  path: string,
+  getToken: GetTokenFn,
+  init?: RequestInit,
+): Promise<T> {
+  let token = await resolveAuthToken(getToken);
+  if (!token) {
+    await new Promise((r) => setTimeout(r, 150));
+    token = await resolveAuthToken(getToken, { skipCache: true });
+  }
+
+  let res = await fetchWithToken(path, token, init);
+  if (res.status === 401) {
+    const refreshedToken = await resolveAuthToken(getToken, { skipCache: true });
+    if (refreshedToken && refreshedToken !== token) {
+      res = await fetchWithToken(path, refreshedToken, init);
+    }
+  }
+
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as {
       error?: string;
@@ -55,7 +87,7 @@ async function apiRequest<T>(
   return (await res.json()) as T;
 }
 
-export function createApiClient(getToken: () => Promise<string | null>) {
+export function createApiClient(getToken: GetTokenFn) {
   return {
     listProjects: async () =>
       (await apiRequest<{ projects: ProjectSummary[] }>('/api/projects', getToken)).projects,

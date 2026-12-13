@@ -30,6 +30,7 @@ import {
   SelectValue,
 } from '@noteloo/ui';
 import {
+  AlertTriangle,
   Check,
   CheckSquare,
   Copy,
@@ -41,6 +42,7 @@ import {
   Piano,
   Plus,
   Radio,
+  RefreshCw,
   Search,
   Trash2,
   Upload,
@@ -58,7 +60,7 @@ function formatDuration(sec: number): string {
 }
 
 export function DashboardPage(): React.JSX.Element {
-  const { user, getToken } = useNotelooAuth();
+  const { isLoaded, isSignedIn, user, getToken } = useNotelooAuth();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -75,8 +77,11 @@ export function DashboardPage(): React.JSX.Element {
   const [isDraggingMidi, setIsDraggingMidi] = useState(false);
 
   const projectsQuery = useQuery({
-    queryKey: ['projects'],
+    queryKey: ['projects', user?.id ?? 'anon'],
     queryFn: api.listProjects,
+    enabled: isLoaded && isSignedIn && Boolean(user?.id),
+    retry: 3,
+    retryDelay: (attempt) => Math.min(750 * 2 ** attempt, 3000),
   });
 
   const createProjectMutation = useMutation({
@@ -440,7 +445,9 @@ export function DashboardPage(): React.JSX.Element {
           </div>
         )}
 
-        {projectsQuery.isLoading ? (
+        {!isLoaded ||
+        projectsQuery.isPending ||
+        (projectsQuery.isFetching && !projectsQuery.data) ? (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {[1, 2, 3].map((n) => (
               <div
@@ -449,6 +456,28 @@ export function DashboardPage(): React.JSX.Element {
               />
             ))}
           </div>
+        ) : projectsQuery.isError && !projectsQuery.data ? (
+          <Card className="border-dashed border-[#EF4444]/40 bg-[#121216]">
+            <CardContent className="flex flex-col items-center justify-center py-12 text-center">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl border border-[#EF4444]/30 bg-[#EF4444]/10">
+                <AlertTriangle className="h-6 w-6 text-[#EF4444]" />
+              </div>
+              <h3 className="font-display text-base font-semibold text-[#E4E4E7]">
+                Unable to load your projects
+              </h3>
+              <p className="mt-1 max-w-md text-xs text-[#A1A1AA]">
+                {projectsQuery.error instanceof Error
+                  ? projectsQuery.error.message
+                  : 'The studio API could not be reached. Please try again.'}
+              </p>
+              <div className="mt-5">
+                <Button onClick={() => void projectsQuery.refetch()} className="gap-2">
+                  <RefreshCw className="h-4 w-4" />
+                  Retry
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
         ) : filteredProjects.length === 0 ? (
           <Card className="border-dashed border-[#292933] bg-[#121216]">
             <CardContent className="flex flex-col items-center justify-center py-12 text-center">

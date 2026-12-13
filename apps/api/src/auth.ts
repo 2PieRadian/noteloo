@@ -13,6 +13,34 @@ export interface AuthUser {
 const DEV_TOKEN_SECRET = process.env['DEV_AUTH_SECRET'] ?? 'noteloo-local-dev-secret-v1';
 const CLERK_USER_CACHE_TTL_MS = 5 * 60 * 1000;
 const clerkUserCache = new Map<string, { user: AuthUser; expiresAt: number }>();
+const clerkClients = new Map<string, ReturnType<typeof createClerkClient>>();
+
+function getClerkClient(secretKey: string): ReturnType<typeof createClerkClient> {
+  let client = clerkClients.get(secretKey);
+  if (!client) {
+    client = createClerkClient({ secretKey });
+    clerkClients.set(secretKey, client);
+  }
+  return client;
+}
+
+function readCookieToken(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === name) {
+      const val = part.slice(idx + 1).trim();
+      if (!val) return null;
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return val;
+      }
+    }
+  }
+  return null;
+}
 
 export function signDevToken(payload: { id: string; email: string; displayName: string }): string {
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
@@ -92,6 +120,31 @@ export async function authenticateClerkRequest(
   clerkSecretKey: string,
   clerkPluginRegistered: boolean,
 ): Promise<AuthUser | null> {
+  const authHeader = request.headers.authorization;
+  const bearerToken =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : null;
+  const token =
+    bearerToken && !bearerToken.startsWith('dev.')
+      ? bearerToken
+      : readCookieToken(request.headers.cookie, '__session');
+
+  if (token) {
+    try {
+      const verified = await verifyToken(token, { secretKey: clerkSecretKey });
+      if (verified.sub) {
+        return resolveClerkUser(
+          verified.sub,
+          verified as Record<string, unknown>,
+          getClerkClient(clerkSecretKey),
+        );
+      }
+    } catch {
+      return null;
+    }
+  }
+
   if (clerkPluginRegistered) {
     const auth = getAuth(request);
     if (!auth.isAuthenticated || !auth.userId) {
@@ -101,25 +154,7 @@ export async function authenticateClerkRequest(
     return resolveClerkUser(auth.userId, claims, request.clerk);
   }
 
-  // Fallback when CLERK_SECRET_KEY is configured without CLERK_PUBLISHABLE_KEY
-  const authHeader = request.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return null;
-  }
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token || token.startsWith('dev.')) return null;
-
-  try {
-    const verified = await verifyToken(token, { secretKey: clerkSecretKey });
-    if (!verified.sub) return null;
-    return resolveClerkUser(
-      verified.sub,
-      verified as Record<string, unknown>,
-      createClerkClient({ secretKey: clerkSecretKey }),
-    );
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 export async function authenticateRequest(

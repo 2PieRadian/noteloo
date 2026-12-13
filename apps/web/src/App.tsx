@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import * as Sentry from '@sentry/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { TooltipProvider } from '@noteloo/ui';
 import { AppShell } from './components/AppShell.js';
 import { useNotelooAuth } from './lib/authProvider.js';
@@ -18,10 +18,27 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       staleTime: 20_000,
-      retry: 1,
+      retry: 2,
+      retryDelay: (attempt) => Math.min(750 * 2 ** attempt, 3000),
     },
   },
 });
+
+function AuthQuerySync(): null {
+  const { user } = useNotelooAuth();
+  const qc = useQueryClient();
+  const prevUserIdRef = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    const currentId = user?.id ?? null;
+    if (prevUserIdRef.current !== undefined && prevUserIdRef.current !== currentId) {
+      qc.clear();
+    }
+    prevUserIdRef.current = currentId;
+  }, [user?.id, qc]);
+
+  return null;
+}
 
 const SentryRoutes = Sentry.wrapReactRouterRouting(Routes);
 
@@ -43,6 +60,7 @@ function RequireAuth({ children }: { children: React.ReactNode }): React.JSX.Ele
 export function App(): React.JSX.Element {
   return (
     <QueryClientProvider client={queryClient}>
+      <AuthQuerySync />
       <TooltipProvider>
         <BrowserRouter>
           <Sentry.ErrorBoundary

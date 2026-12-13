@@ -32,7 +32,7 @@ export interface NotelooAuthContextValue {
     displayName: string;
     avatarUrl: string | null;
   } | null;
-  getToken: () => Promise<string | null>;
+  getToken: (options?: { skipCache?: boolean }) => Promise<string | null>;
   devLogin: (email: string, displayName?: string) => Promise<void>;
   signOut: () => Promise<void>;
   openUserProfile?: () => void;
@@ -57,7 +57,10 @@ function ClerkAuthBridge({ children }: { children: React.ReactNode }): React.JSX
   openUserProfileRef.current = openUserProfile;
 
   // Keep callbacks referentially stable across Clerk background refreshes so API clients don't recreate mid-session.
-  const stableGetToken = useCallback(async () => (await getTokenRef.current()) ?? null, []);
+  const stableGetToken = useCallback(
+    async (options?: { skipCache?: boolean }) => (await getTokenRef.current(options)) ?? null,
+    [],
+  );
   const stableSignOut = useCallback(async () => {
     await signOutRef.current({ redirectUrl: '/login' });
   }, []);
@@ -158,7 +161,10 @@ function DevAuthProvider({ children }: { children: React.ReactNode }): React.JSX
 
   const sessionRef = useRef(session);
   sessionRef.current = session;
-  const getToken = useCallback(async () => sessionRef.current?.token ?? null, []);
+  const getToken = useCallback(
+    async (_options?: { skipCache?: boolean }) => sessionRef.current?.token ?? null,
+    [],
+  );
 
   const devUserId = session?.user.userId ?? null;
   const devUserEmail = session?.user.email ?? '';
