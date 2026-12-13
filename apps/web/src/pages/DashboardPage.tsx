@@ -5,7 +5,6 @@ import {
   DEMO_MIDI_CATALOG,
   buildDemoMidiBytes,
   type ProjectSummary,
-  type VisualizerPreset,
 } from '@noteloo/shared';
 import { parseMidiArrayBuffer } from '@noteloo/midi-engine';
 import {
@@ -13,9 +12,6 @@ import {
   Button,
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -46,7 +42,6 @@ import {
   Plus,
   Radio,
   Search,
-  Sparkles,
   Trash2,
   Upload,
   X,
@@ -82,11 +77,6 @@ export function DashboardPage(): React.JSX.Element {
   const projectsQuery = useQuery({
     queryKey: ['projects'],
     queryFn: api.listProjects,
-  });
-
-  const presetsQuery = useQuery({
-    queryKey: ['visualizer-presets'],
-    queryFn: api.listVisualizerPresets,
   });
 
   const createProjectMutation = useMutation({
@@ -187,18 +177,6 @@ export function DashboardPage(): React.JSX.Element {
       description: spec.description,
       duration: Math.ceil(parsed.duration + 2),
       midi: parsed,
-    });
-  };
-
-  const handleLaunchPreset = async (preset: VisualizerPreset) => {
-    const spec = DEMO_MIDI_CATALOG[0]!;
-    const bytes = buildDemoMidiBytes(spec.id);
-    const parsed = parseMidiArrayBuffer(bytes.buffer.slice(0) as ArrayBuffer, spec.fileName);
-    await createProjectMutation.mutateAsync({
-      title: `${preset.name} — Performance`,
-      duration: Math.ceil(parsed.duration + 2),
-      midi: parsed,
-      scene: structuredClone(preset.scene),
     });
   };
 
@@ -618,80 +596,41 @@ export function DashboardPage(): React.JSX.Element {
         )}
       </section>
 
-      {/* Instant Demo MIDIs & Saved Presets */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-base font-semibold text-[#E4E4E7]">
-              Saved Visualizer Presets
-            </h2>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            {(presetsQuery.data ?? []).slice(0, 4).map((preset) => (
-              <Card
-                key={preset.id}
-                className="border-[#292933] bg-[#121216] hover:border-[#8B5CF6]/50 transition-colors"
-              >
-                <CardHeader className="p-4">
-                  <div className="flex items-center justify-between">
-                    <Badge variant="default" className="capitalize">
-                      {preset.category}
-                    </Badge>
-                    <Sparkles className="h-3.5 w-3.5 text-[#22D3EE]" />
-                  </div>
-                  <CardTitle className="mt-2 text-sm">{preset.name}</CardTitle>
-                  <CardDescription className="line-clamp-2">{preset.description}</CardDescription>
-                </CardHeader>
-                <CardContent className="p-4 pt-0">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="w-full"
-                    onClick={() => void handleLaunchPreset(preset)}
-                  >
-                    Use Preset
-                  </Button>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-        </section>
-
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-base font-semibold text-[#E4E4E7]">
-              Built-in Demo MIDIs
-            </h2>
-          </div>
-          <div className="space-y-2.5">
-            {DEMO_MIDI_CATALOG.map((demo) => (
-              <div
-                key={demo.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-[#292933] bg-[#121216] p-3.5"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-xs font-semibold text-[#E4E4E7]">
-                      {demo.title}
-                    </span>
-                    <Badge variant="cyan">{demo.bpm} BPM</Badge>
-                  </div>
-                  <p className="mt-0.5 truncate text-[11px] text-[#A1A1AA]">
-                    {demo.description}
-                  </p>
+      {/* Built-in Demo MIDIs */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="font-display text-base font-semibold text-[#E4E4E7]">
+            Built-in Demo MIDIs
+          </h2>
+        </div>
+        <div className="grid gap-3 md:grid-cols-3">
+          {DEMO_MIDI_CATALOG.map((demo) => (
+            <div
+              key={demo.id}
+              className="flex items-center justify-between gap-3 rounded-xl border border-[#292933] bg-[#121216] p-3.5"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="truncate text-xs font-semibold text-[#E4E4E7]">
+                    {demo.title}
+                  </span>
+                  <Badge variant="cyan">{demo.bpm} BPM</Badge>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void handleLaunchDemo(demo.id)}
-                >
-                  Open
-                </Button>
+                <p className="mt-0.5 truncate text-[11px] text-[#A1A1AA]">
+                  {demo.description}
+                </p>
               </div>
-            ))}
-          </div>
-        </section>
-      </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void handleLaunchDemo(demo.id)}
+              >
+                Open
+              </Button>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Rename Project Dialog */}
       <Dialog open={Boolean(renameTarget)} onOpenChange={(o) => !o && setRenameTarget(null)}>
