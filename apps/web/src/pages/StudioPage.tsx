@@ -29,7 +29,9 @@ import {
 } from 'lucide-react';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
+import { formatMidiImportError, parseLocalMidiFile } from '../lib/midiImport.js';
 import { notifyToast } from '../lib/toast.js';
+import { MidiDropOverlay, useWindowMidiDrop } from '../components/MidiDropOverlay.js';
 import { ExportStudioModal } from '../components/studio/ExportStudioModal.js';
 import { StudioLeftPanel } from '../components/studio/StudioLeftPanel.js';
 import { StudioRightPanel } from '../components/studio/StudioRightPanel.js';
@@ -54,6 +56,7 @@ export function StudioPage(): React.JSX.Element {
   const loadProject = useStudioStore((s) => s.loadProject);
   const setSaveStatus = useStudioStore((s) => s.setSaveStatus);
   const setTitle = useStudioStore((s) => s.setTitle);
+  const setMidi = useStudioStore((s) => s.setMidi);
   const togglePanel = useStudioStore((s) => s.togglePanel);
   const undo = useStudioStore((s) => s.undo);
   const redo = useStudioStore((s) => s.redo);
@@ -63,6 +66,33 @@ export function StudioPage(): React.JSX.Element {
   const [exportOpen, setExportOpen] = useState(false);
   const [savePresetOpen, setSavePresetOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
+  const [importingDroppedMidi, setImportingDroppedMidi] = useState(false);
+
+  const handleDropMidiInStudio = async (file: File) => {
+    if (importingDroppedMidi) return;
+    setImportingDroppedMidi(true);
+    try {
+      const parsed = await parseLocalMidiFile(file);
+      setMidi(parsed);
+      setTitle(parsed.name);
+      notifyToast(`Loaded ${parsed.name} into Studio`, {
+        description: `${parsed.totalNotes} notes across ${parsed.tracks.length} track(s)`,
+        variant: 'success',
+      });
+    } catch (err) {
+      notifyToast('Invalid MIDI file', {
+        description: formatMidiImportError(err),
+        variant: 'error',
+      });
+    } finally {
+      setImportingDroppedMidi(false);
+    }
+  };
+
+  const { isDraggingFile } = useWindowMidiDrop({
+    enabled: !loading && Boolean(project),
+    onDropFile: handleDropMidiInStudio,
+  });
 
   useEffect(() => {
     return () => {
@@ -347,6 +377,13 @@ export function StudioPage(): React.JSX.Element {
 
       {/* Unified Export Studio Dialog (Video, Audio, MIDI) */}
       <ExportStudioModal open={exportOpen} onOpenChange={setExportOpen} />
+
+      <MidiDropOverlay
+        visible={isDraggingFile}
+        opening={importingDroppedMidi}
+        title="Drop MIDI file to load into Studio"
+        subtitle="Loads the dropped .mid / .midi file directly into your current Studio session."
+      />
 
       {/* Save Scene Preset Dialog */}
       <Dialog open={savePresetOpen} onOpenChange={setSavePresetOpen}>

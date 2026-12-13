@@ -9,7 +9,7 @@ import {
   type StudioTemplate,
   type VisualizerPreset,
 } from '@noteloo/shared';
-import { MidiParseError, parseMidiArrayBuffer } from '@noteloo/midi-engine';
+import { parseMidiArrayBuffer } from '@noteloo/midi-engine';
 import {
   Badge,
   Button,
@@ -53,9 +53,9 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { createApiClient } from '../lib/apiClient.js';
-import { ApiError } from '../lib/apiClient.js';
+import { createApiClient, ApiError } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
+import { formatMidiImportError, parseLocalMidiFile } from '../lib/midiImport.js';
 import { notifyToast } from '../lib/toast.js';
 
 function formatDuration(sec: number): string {
@@ -79,6 +79,7 @@ export function DashboardPage(): React.JSX.Element {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>([]);
   const [bulkDeleteTarget, setBulkDeleteTarget] = useState<'selected' | 'all' | null>(null);
+  const [isDraggingMidi, setIsDraggingMidi] = useState(false);
 
   const projectsQuery = useQuery({
     queryKey: ['projects'],
@@ -161,8 +162,7 @@ export function DashboardPage(): React.JSX.Element {
 
   const handleMidiUpload = async (file: File) => {
     try {
-      const buf = await file.arrayBuffer();
-      const parsed = parseMidiArrayBuffer(buf, file.name);
+      const parsed = await parseLocalMidiFile(file);
       await createProjectMutation.mutateAsync({
         title: parsed.name,
         duration: Math.ceil(parsed.duration + 2),
@@ -173,13 +173,10 @@ export function DashboardPage(): React.JSX.Element {
         // createProjectMutation.onError already surfaces the detailed API error toast
         return;
       }
-      const msg =
-        err instanceof MidiParseError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : 'Failed to read MIDI file. Please ensure it is a valid .mid or .midi file.';
-      notifyToast('MIDI upload failed', { description: msg, variant: 'error' });
+      notifyToast('MIDI upload failed', {
+        description: formatMidiImportError(err),
+        variant: 'error',
+      });
     }
   };
 
@@ -326,6 +323,54 @@ export function DashboardPage(): React.JSX.Element {
           </Button>
         </div>
       </section>
+
+      {/* Drag & Drop MIDI to Open Studio */}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => fileInputRef.current?.click()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            fileInputRef.current?.click();
+          }
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingMidi(true);
+        }}
+        onDragLeave={() => setIsDraggingMidi(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDraggingMidi(false);
+          window.dispatchEvent(new CustomEvent('noteloo:midi-drop-handled'));
+          const f = e.dataTransfer.files?.[0];
+          if (f) void handleMidiUpload(f);
+        }}
+        className={`flex cursor-pointer flex-col items-start justify-between gap-3 rounded-xl border-2 border-dashed px-5 py-3.5 transition-colors sm:flex-row sm:items-center ${
+          isDraggingMidi
+            ? 'border-[#8B5CF6] bg-[#8B5CF6]/15'
+            : 'border-[#292933] bg-[#121216]/70 hover:border-[#8B5CF6]/60 hover:bg-[#121216]'
+        }`}
+      >
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[#22D3EE]">
+            <Upload className="h-4 w-4" />
+          </div>
+          <div>
+            <p className="text-xs font-medium text-[#E4E4E7]">
+              Drag &amp; drop a `.mid` or `.midi` file anywhere to open it automatically in Studio
+            </p>
+            <p className="text-[11px] text-[#A1A1AA]">
+              Or click here to browse your computer — instant 3D visualization &amp; timeline setup.
+            </p>
+          </div>
+        </div>
+        <Badge variant="cyan" className="shrink-0 font-mono text-[10px]">
+          .mid / .midi
+        </Badge>
+      </div>
 
       {/* Recent Projects */}
       <section className="space-y-4">

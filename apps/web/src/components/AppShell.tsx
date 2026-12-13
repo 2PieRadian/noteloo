@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { Show, UserButton } from '@clerk/react';
 import {
   LayoutGrid,
@@ -25,7 +26,11 @@ import {
   NotelooLogo,
   cn,
 } from '@noteloo/ui';
+import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
+import { createStudioProjectFromMidiFile, formatMidiImportError } from '../lib/midiImport.js';
+import { notifyToast } from '../lib/toast.js';
+import { MidiDropOverlay, useWindowMidiDrop } from './MidiDropOverlay.js';
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutGrid },
@@ -41,8 +46,35 @@ const NAV_ITEMS = [
 export function AppShell({ children }: { children: React.ReactNode }): React.JSX.Element {
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const { mode, user, signOut } = useNotelooAuth();
+  const queryClient = useQueryClient();
+  const { mode, user, signOut, getToken } = useNotelooAuth();
+  const api = useMemo(() => createApiClient(getToken), [getToken]);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [openingDroppedMidi, setOpeningDroppedMidi] = useState(false);
+
+  const allowGlobalStudioDrop = !pathname.startsWith('/converter');
+
+  const handleGlobalMidiDrop = async (file: File) => {
+    if (openingDroppedMidi) return;
+    setOpeningDroppedMidi(true);
+    try {
+      const project = await createStudioProjectFromMidiFile(file, api.createProject);
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      navigate(`/studio/${project.id}`);
+    } catch (err) {
+      notifyToast('MIDI upload failed', {
+        description: formatMidiImportError(err),
+        variant: 'error',
+      });
+    } finally {
+      setOpeningDroppedMidi(false);
+    }
+  };
+
+  const { isDraggingFile } = useWindowMidiDrop({
+    enabled: allowGlobalStudioDrop,
+    onDropFile: handleGlobalMidiDrop,
+  });
 
   const handleSignOut = async () => {
     await signOut();
@@ -222,6 +254,8 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
 
         <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>
       </div>
+
+      <MidiDropOverlay visible={isDraggingFile} opening={openingDroppedMidi} />
     </div>
   );
 }
