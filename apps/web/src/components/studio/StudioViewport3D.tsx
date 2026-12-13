@@ -32,9 +32,6 @@ import {
   Image as ImageIcon,
   Maximize2,
   Minimize2,
-  Pause,
-  Play,
-  RotateCcw,
 } from 'lucide-react';
 import { Background2DControls } from './Background2DControls.js';
 
@@ -60,8 +57,6 @@ export function StudioViewport3D({
   const metronomeEnabled = useStudioStore((s) => s.metronomeEnabled);
   const quality = useStudioStore((s) => s.quality);
   const viewportSize = useStudioStore((s) => s.viewportSize);
-  const setPlaying = useStudioStore((s) => s.setPlaying);
-  const setPlayheadSec = useStudioStore((s) => s.setPlayheadSec);
   const setQuality = useStudioStore((s) => s.setQuality);
   const setViewportSize = useStudioStore((s) => s.setViewportSize);
   const updateCamera = useStudioStore((s) => s.updateCamera);
@@ -293,39 +288,6 @@ export function StudioViewport3D({
       songTimeRef.current = storePlayhead;
     }
   }, [storePlayhead, isPlaying]);
-
-  const handleTogglePlay = async () => {
-    if (!project) return;
-    if (isPlaying) {
-      await audioEngine.ensureStarted(project.scene.audio);
-      const pausedAt = audioEngine.pausePlayback();
-      songTimeRef.current = pausedAt;
-      setPlayheadSec(pausedAt);
-      setPlaying(false);
-    } else {
-      const idx = buildMidiIndex(project.midi, {
-        sustainMode: project.scene.audio.sustainMode,
-        sustainAmount: project.scene.audio.sustainAmount,
-      });
-      audioEngine.setActiveNotes(idx.audioNotes);
-      await audioEngine.ensureStarted(project.scene.audio);
-      const startAt = songTimeRef.current >= project.duration ? 0 : songTimeRef.current;
-      songTimeRef.current = startAt;
-      audioEngine.startPlayback(idx.audioNotes, startAt, project.scene.audio.playbackRate);
-      setPlaying(true);
-    }
-  };
-
-  const handleResetPlayhead = () => {
-    if (!project) return;
-    audioEngine.pausePlayback();
-    songTimeRef.current = 0;
-    const idx = buildMidiIndex(project.midi);
-    audioEngine.seek(0, idx.audioNotes);
-    rendererRef.current?.resetEffects();
-    setPlayheadSec(0);
-    setPlaying(false);
-  };
 
   const handleCameraPreset = (presetId: CameraPresetId) => {
     const targetPreset = CAMERA_PRESETS[presetId];
@@ -618,39 +580,6 @@ export function StudioViewport3D({
               <Minimize2 className="h-3.5 w-3.5" />
             ) : (
               <Maximize2 className="h-3.5 w-3.5" />
-            )}
-          </Button>
-        </div>
-      </div>
-      )}
-
-      {/* Bottom Floating Quick Transport */}
-      {hudVisible && (
-      <div className="pointer-events-none absolute bottom-3 left-1/2 z-10 -translate-x-1/2">
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-[#292933] bg-[#121216]/90 px-3 py-1.5 shadow-xl backdrop-blur-md">
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            onClick={handleResetPlayhead}
-            aria-label="Stop and rewind"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => void handleTogglePlay()}
-            className="h-7 rounded-full px-3.5 gap-1.5 text-xs"
-          >
-            {isPlaying ? (
-              <>
-                <Pause className="h-3.5 w-3.5" />
-                Pause
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5" />
-                Play
-              </>
             )}
           </Button>
         </div>

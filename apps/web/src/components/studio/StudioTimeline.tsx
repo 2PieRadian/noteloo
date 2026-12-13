@@ -214,36 +214,50 @@ export function StudioTimeline({
   return (
     <div className="flex flex-col border-t border-[#292933] bg-[#121216] noteloo-interactive">
       {/* Timeline Transport Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#292933] px-3 py-1.5">
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            onClick={() => togglePanel('bottom')}
-            aria-label="Toggle timeline panel"
-          >
-            {bottomPanelOpen ? (
-              <ChevronDown className="h-4 w-4" />
-            ) : (
-              <ChevronUp className="h-4 w-4" />
-            )}
-          </Button>
-          <Button size="icon-sm" variant="ghost" onClick={handleStop} aria-label="Stop">
-            <Square className="h-3 w-3" />
-          </Button>
+      <div className="flex flex-col gap-3 border-b border-[#292933] px-3 py-1.5">
+        <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 justify-self-start">
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => togglePanel('bottom')}
+              aria-label="Toggle timeline panel"
+            >
+              {bottomPanelOpen ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronUp className="h-4 w-4" />
+              )}
+            </Button>
+            <Button size="icon-sm" variant="ghost" onClick={handleStop} aria-label="Stop">
+              <Square className="h-3 w-3" />
+            </Button>
+            <span className="ml-2 font-mono text-xs text-[#E4E4E7]">
+              {formatTimecode(clampedSec)}
+            </span>
+            <span className="font-mono text-xs text-[#A1A1AA]">/ {formatTimecode(duration)}</span>
+          </div>
+
           <Button
             size="sm"
             variant="default"
-            className="h-7 px-2.5 gap-1 text-xs"
+            className="h-7 justify-self-center rounded-full px-3.5 gap-1.5 text-xs"
             onClick={() => void handleTogglePlay()}
           >
-            {isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-            {isPlaying ? 'Pause' : 'Play'}
+            {isPlaying ? (
+              <>
+                <Pause className="h-3.5 w-3.5" />
+                Pause
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5" />
+                Play
+              </>
+            )}
           </Button>
-          <span className="ml-2 font-mono text-xs text-[#E4E4E7]">
-            {formatTimecode(clampedSec)}
-          </span>
-          <span className="font-mono text-xs text-[#A1A1AA]">/ {formatTimecode(duration)}</span>
+
+          <div className="justify-self-end" aria-hidden="true" />
         </div>
 
         {/* Center MIDI Seekbar (click, drag, or scroll to scrub) */}
@@ -252,7 +266,7 @@ export function StudioTimeline({
           onMouseMove={handleSeekBarMouseMove}
           onMouseLeave={() => setHoverPreview(null)}
           title="Click, drag, or scroll to seek MIDI (hold Shift for fine scrub)"
-          className="relative order-last flex w-full basis-full items-center md:order-none md:min-w-[180px] md:flex-1 md:basis-auto md:px-2"
+          className="relative flex w-full items-center"
         >
           {hoverPreview && (
             <div
