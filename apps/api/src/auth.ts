@@ -132,7 +132,11 @@ export async function authenticateClerkRequest(
 
   if (token) {
     try {
-      const verified = await verifyToken(token, { secretKey: clerkSecretKey });
+      const clockSkewInMs = clerkSecretKey.startsWith('sk_test_') ? 300_000 : 60_000;
+      const verified = await verifyToken(token, {
+        secretKey: clerkSecretKey,
+        clockSkewInMs,
+      });
       if (verified.sub) {
         return resolveClerkUser(
           verified.sub,
@@ -140,7 +144,11 @@ export async function authenticateClerkRequest(
           getClerkClient(clerkSecretKey),
         );
       }
-    } catch {
+    } catch (err) {
+      console.warn(
+        '[noteloo-api] Clerk token verification failed:',
+        err instanceof Error ? err.message : String(err),
+      );
       return null;
     }
   }
