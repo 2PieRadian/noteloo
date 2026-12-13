@@ -55,6 +55,14 @@ export const TempoEventSchema = z.object({
 });
 export type TempoEvent = z.infer<typeof TempoEventSchema>;
 
+export const TimeSignatureEventSchema = z.object({
+  time: z.number().min(0),
+  ticks: z.number().int().min(0),
+  numerator: z.number().int().positive(),
+  denominator: z.number().int().positive(),
+});
+export type TimeSignatureEvent = z.infer<typeof TimeSignatureEventSchema>;
+
 export const ParsedMidiSchema = z.object({
   id: z.string(),
   fileName: z.string(),
@@ -63,6 +71,7 @@ export const ParsedMidiSchema = z.object({
   ppq: z.number().int().positive(),
   bpm: z.number().positive(),
   timeSignature: z.tuple([z.number().int().positive(), z.number().int().positive()]),
+  timeSignatures: z.array(TimeSignatureEventSchema).optional(),
   tempos: z.array(TempoEventSchema),
   tracks: z.array(MidiTrackConfigSchema),
   totalNotes: z.number().int().min(0),

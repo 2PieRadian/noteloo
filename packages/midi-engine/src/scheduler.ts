@@ -27,6 +27,8 @@ export interface MetronomeBeat {
   beatInBar: number;
   isDownbeat: boolean;
   bpm: number;
+  numerator: number;
+  denominator: number;
 }
 
 /**
@@ -53,8 +55,60 @@ export function getMidiBpmAtTime(midi: ParsedMidi | null, songTime: number): num
   return active;
 }
 
+function normalizeMidiTimeSignatures(
+  midi: ParsedMidi | null,
+): Array<{ time: number; numerator: number; denominator: number }> {
+  const fallbackNum = Math.max(1, midi?.timeSignature?.[0] ?? 4);
+  const fallbackDen = Math.max(1, midi?.timeSignature?.[1] ?? 4);
+  const raw = (midi?.timeSignatures ?? [])
+    .filter((ts) => ts.numerator > 0 && ts.denominator > 0 && ts.time >= 0)
+    .sort((a, b) => a.time - b.time || a.ticks - b.ticks);
+
+  const normalized: Array<{ time: number; numerator: number; denominator: number }> = [];
+  for (const ts of raw) {
+    const last = normalized[normalized.length - 1];
+    if (last && Math.abs(last.time - ts.time) < 1e-5) {
+      last.numerator = ts.numerator;
+      last.denominator = ts.denominator;
+    } else {
+      normalized.push({ time: ts.time, numerator: ts.numerator, denominator: ts.denominator });
+    }
+  }
+
+  if (normalized.length === 0) {
+    normalized.push({ time: 0, numerator: fallbackNum, denominator: fallbackDen });
+  } else if (normalized.length === 1 && normalized[0]!.time < 1e-5) {
+    // Respect direct overrides of midi.timeSignature when there is only a single t=0 event
+    normalized[0]!.numerator = fallbackNum;
+    normalized[0]!.denominator = fallbackDen;
+  } else if (normalized[0]!.time > 1e-5) {
+    normalized.unshift({ time: 0, numerator: 4, denominator: 4 });
+  }
+  return normalized;
+}
+
 /**
- * Generates phase-continuous metronome beat timestamps locked to the MIDI's tempo map and time signature.
+ * Returns the active MIDI time signature [numerator, denominator] at the given song timestamp.
+ */
+export function getMidiTimeSignatureAtTime(
+  midi: ParsedMidi | null,
+  songTime: number,
+): [number, number] {
+  if (!midi) return [4, 4];
+  const timeSigs = normalizeMidiTimeSignatures(midi);
+  let active: [number, number] = [timeSigs[0]!.numerator, timeSigs[0]!.denominator];
+  for (const ts of timeSigs) {
+    if (ts.time <= songTime + 1e-6) {
+      active = [ts.numerator, ts.denominator];
+    } else {
+      break;
+    }
+  }
+  return active;
+}
+
+/**
+ * Generates phase-continuous metronome beat timestamps locked to the MIDI's tempo map and time signature events.
  */
 export function buildMidiMetronomeBeats(
   midi: ParsedMidi | null,
@@ -63,14 +117,11 @@ export function buildMidiMetronomeBeats(
   const dur = Math.max(0, totalDuration ?? midi?.duration ?? 0);
   if (dur <= 0) return [];
 
-  const numerator = Math.max(1, midi?.timeSignature?.[0] ?? 4);
-  const denominator = Math.max(1, midi?.timeSignature?.[1] ?? 4);
-  const beatQuarters = 4 / denominator;
   const baseBpm = midi && midi.bpm > 0 ? midi.bpm : 120;
 
   const rawTempos = (midi?.tempos ?? [])
     .filter((t) => t.bpm > 0 && t.time >= 0)
-    .sort((a, b) => a.time - b.time);
+    .sort((a, b) => a.time - b.time || a.ticks - b.ticks);
 
   const tempos: Array<{ time: number; bpm: number }> = [];
   for (const t of rawTempos) {
@@ -87,31 +138,79 @@ export function buildMidiMetronomeBeats(
     tempos.unshift({ time: 0, bpm: baseBpm });
   }
 
+  const timeSigs = normalizeMidiTimeSignatures(midi);
+
+  // Merge tempo and time-signature boundaries into ordered segments
+  const boundarySet = new Set<number>([0]);
+  for (const t of tempos) {
+    if (t.time <= dur + 1e-6) boundarySet.add(t.time);
+  }
+  for (const ts of timeSigs) {
+    if (ts.time <= dur + 1e-6) boundarySet.add(ts.time);
+  }
+  const boundaries = Array.from(boundarySet).sort((a, b) => a - b);
+
   const beats: MetronomeBeat[] = [];
+  let tempoCursor = 0;
+  let tsCursor = 0;
+  let prevNum = timeSigs[0]!.numerator;
+  let prevDen = timeSigs[0]!.denominator;
+
   let cursor = 0;
   let beatIndex = 0;
+  let barBeatCounter = 0;
   let remainingBeatFrac = 1;
   const maxBeats = 25000;
 
-  for (let segIdx = 0; segIdx < tempos.length && beatIndex < maxBeats; segIdx++) {
-    const seg = tempos[segIdx]!;
-    if (seg.time > dur + 1e-6) break;
+  for (let segIdx = 0; segIdx < boundaries.length && beatIndex < maxBeats; segIdx++) {
+    const segStart = boundaries[segIdx]!;
+    while (tempoCursor + 1 < tempos.length && tempos[tempoCursor + 1]!.time <= segStart + 1e-6) {
+      tempoCursor += 1;
+    }
+    while (tsCursor + 1 < timeSigs.length && timeSigs[tsCursor + 1]!.time <= segStart + 1e-6) {
+      tsCursor += 1;
+    }
 
-    const hasNext = segIdx + 1 < tempos.length && tempos[segIdx + 1]!.time <= dur + 1e-6;
-    const segEnd = hasNext ? tempos[segIdx + 1]!.time : dur;
-    const secPerBeat = (60 / seg.bpm) * beatQuarters;
+    const activeBpm = tempos[tempoCursor]!.bpm;
+    const activeTs = timeSigs[tsCursor]!;
+    const tsChanged =
+      segIdx > 0 &&
+      Math.abs(activeTs.time - segStart) < 1e-5 &&
+      (activeTs.numerator !== prevNum || activeTs.denominator !== prevDen || tsCursor > 0);
+
+    if (tsChanged && Math.abs(activeTs.time - segStart) < 1e-5) {
+      // Time signature changes start a fresh bar at the new meter boundary
+      barBeatCounter = 0;
+      remainingBeatFrac = 1;
+      cursor = segStart;
+    }
+    prevNum = activeTs.numerator;
+    prevDen = activeTs.denominator;
+
+    const hasNext = segIdx + 1 < boundaries.length;
+    const segEnd = hasNext ? boundaries[segIdx + 1]! : dur;
+    const beatQuarters = 4 / activeTs.denominator;
+    const secPerBeat = (60 / activeBpm) * beatQuarters;
     if (secPerBeat <= 0) continue;
 
     while (cursor <= segEnd + 1e-6 && beatIndex < maxBeats) {
+      if (hasNext && cursor >= segEnd - 1e-6) {
+        // Defer boundary beat to the next segment so its new tempo/time-sig applies immediately
+        break;
+      }
       if (remainingBeatFrac >= 1 - 1e-7) {
+        const beatInBar = (barBeatCounter % activeTs.numerator) + 1;
         beats.push({
           time: Number(cursor.toFixed(4)),
           beatIndex,
-          beatInBar: (beatIndex % numerator) + 1,
-          isDownbeat: beatIndex % numerator === 0,
-          bpm: seg.bpm,
+          beatInBar,
+          isDownbeat: beatInBar === 1,
+          bpm: activeBpm,
+          numerator: activeTs.numerator,
+          denominator: activeTs.denominator,
         });
         beatIndex += 1;
+        barBeatCounter += 1;
         remainingBeatFrac = 1;
       }
 

@@ -33,6 +33,7 @@ import {
   buildMidiMetronomeBeats,
   exportParsedMidiToBytes,
   getMidiBpmAtTime,
+  getMidiTimeSignatureAtTime,
   getPianoLayoutForCount,
   midiToNoteName,
   parseMidiArrayBuffer,
@@ -1587,6 +1588,32 @@ describe('Effects Engine, Keyframes, Undo/Redo & Render Math', () => {
     expect(beats.map((b) => b.time)).toEqual([0, 0.5, 1.25, 2.25]);
     expect(beats.map((b) => b.isDownbeat)).toEqual([true, false, false, true]);
     expect(beats.map((b) => b.beatInBar)).toEqual([1, 2, 3, 1]);
+
+    // Mid-song time signature changes (3/4 -> 6/8 at t=1.5s, 120 BPM) reset bar downbeat cleanly
+    const multiMeterMidi: ParsedMidi = {
+      ...baseMidi,
+      bpm: 120,
+      timeSignature: [3, 4],
+      timeSignatures: [
+        { time: 0, ticks: 0, numerator: 3, denominator: 4 },
+        { time: 1.5, ticks: 1440, numerator: 6, denominator: 8 },
+      ],
+      tempos: [{ time: 0, ticks: 0, bpm: 120 }],
+    };
+
+    expect(getMidiTimeSignatureAtTime(multiMeterMidi, 0.5)).toEqual([3, 4]);
+    expect(getMidiTimeSignatureAtTime(multiMeterMidi, 1.5)).toEqual([6, 8]);
+
+    const meterBeats = buildMidiMetronomeBeats(multiMeterMidi, 3.0);
+    // 0..1.5s in 3/4 @120 BPM: beats at 0, 0.5, 1.0 (1, 2, 3)
+    // 1.5..3.0s in 6/8 @120 BPM (0.25s per eighth): beats at 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0
+    expect(meterBeats.map((b) => b.time)).toEqual([
+      0, 0.5, 1.0, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0,
+    ]);
+    expect(meterBeats.map((b) => b.beatInBar)).toEqual([1, 2, 3, 1, 2, 3, 4, 5, 6, 1]);
+    expect(meterBeats.map((b) => b.isDownbeat)).toEqual([
+      true, false, false, true, false, false, false, false, false, true,
+    ]);
   });
 
   it('defaults pressed-key opacity to 1 and resolves per-hand and white/black key color & opacity', () => {

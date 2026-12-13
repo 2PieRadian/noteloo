@@ -203,7 +203,7 @@ export function StudioLeftPanel(): React.JSX.Element {
                 <div className="rounded-lg border border-[#292933] bg-[#09090B] p-2.5 font-mono text-[11px] text-[#A1A1AA] space-y-1">
                   <div className="flex justify-between text-[#E4E4E7]">
                     <span className="truncate font-sans font-medium">{project.midi.name}</span>
-                    <span>{project.midi.bpm} BPM</span>
+                    <span>{Number(project.midi.bpm.toFixed(1))} BPM</span>
                   </div>
                   <div className="flex justify-between">
                     <span>{project.midi.totalNotes} notes</span>

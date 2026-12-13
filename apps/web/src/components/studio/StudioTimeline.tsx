@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { computeMidiEnergyPeaks, PianoAudioEngine } from '@noteloo/audio-engine';
 import { useStudioStore } from '@noteloo/editor-core';
-import { buildMidiIndex, getMidiBpmAtTime } from '@noteloo/midi-engine';
+import { buildMidiIndex, getMidiBpmAtTime, getMidiTimeSignatureAtTime } from '@noteloo/midi-engine';
 import {
   Badge,
   Button,
@@ -136,19 +136,33 @@ export function StudioTimeline({
     () => getMidiBpmAtTime(project?.midi ?? null, clampedSec),
     [project?.midi, clampedSec],
   );
+  const [tsNumerator, tsDenominator] = useMemo(
+    () => getMidiTimeSignatureAtTime(project?.midi ?? null, clampedSec),
+    [project?.midi, clampedSec],
+  );
+  const timeSignatureLabel = `${tsNumerator}/${tsDenominator}`;
   const playbackRate = project?.scene.audio.playbackRate ?? 1;
-  const effectiveBpm = Math.max(1, Math.round(midiBpmAtPlayhead * playbackRate));
+  const effectiveBpmExact = Math.max(1, midiBpmAtPlayhead * playbackRate);
+  const effectiveBpm = Math.max(1, Math.round(effectiveBpmExact));
+  const effectiveBpmDisplay =
+    Math.abs(effectiveBpmExact - Math.round(effectiveBpmExact)) < 0.05
+      ? String(Math.round(effectiveBpmExact))
+      : effectiveBpmExact.toFixed(1);
+  const midiBaseBpmDisplay =
+    Math.abs(midiBpmAtPlayhead - Math.round(midiBpmAtPlayhead)) < 0.05
+      ? String(Math.round(midiBpmAtPlayhead))
+      : midiBpmAtPlayhead.toFixed(1);
   const minBpm = Math.max(15, Math.round(midiBpmAtPlayhead * 0.25));
   const maxBpm = Math.min(480, Math.round(midiBpmAtPlayhead * 2));
-  const [tempoDraft, setTempoDraft] = useState(String(effectiveBpm));
+  const [tempoDraft, setTempoDraft] = useState(effectiveBpmDisplay);
 
   useEffect(() => {
-    setTempoDraft(String(effectiveBpm));
-  }, [effectiveBpm]);
+    setTempoDraft(effectiveBpmDisplay);
+  }, [effectiveBpmDisplay]);
 
   const applyPlaybackRate = useCallback(
     (rate: number) => {
-      const clampedRate = Math.min(2, Math.max(0.25, Number(rate.toFixed(3))));
+      const clampedRate = Math.min(2, Math.max(0.25, Number(rate.toFixed(6))));
       updateAudio({ playbackRate: clampedRate });
       audioEngine.setPlaybackRate(clampedRate);
     },
@@ -670,10 +684,10 @@ export function StudioTimeline({
                 size="sm"
                 variant={Math.abs(playbackRate - 1) > 0.005 ? 'cyan' : 'secondary'}
                 className="h-7 px-2 gap-1 text-[11px] font-mono"
-                title={`Tempo: ${effectiveBpm} BPM (MIDI base: ${Math.round(midiBpmAtPlayhead)} BPM)`}
+                title={`Tempo: ${effectiveBpmDisplay} BPM (MIDI base: ${midiBaseBpmDisplay} BPM · ${timeSignatureLabel})`}
               >
                 <Gauge className="h-3 w-3" />
-                {effectiveBpm} BPM
+                {effectiveBpmDisplay} BPM
               </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-64 space-y-3 p-3 noteloo-interactive">
@@ -682,7 +696,7 @@ export function StudioTimeline({
                   Tempo (BPM)
                 </span>
                 <span className="font-mono text-[10px] text-[#A1A1AA]">
-                  MIDI {Math.round(midiBpmAtPlayhead)} · {project.midi?.timeSignature.join('/') ?? '4/4'}
+                  MIDI {midiBaseBpmDisplay} · {timeSignatureLabel}
                 </span>
               </div>
 
@@ -763,12 +777,23 @@ export function StudioTimeline({
                   onClick={() => applyPlaybackRate(1)}
                 >
                   <RotateCcw className="h-2.5 w-2.5" />
-                  Reset ({Math.round(midiBpmAtPlayhead)})
+                  Reset ({midiBaseBpmDisplay})
                 </Button>
                 <span className="font-mono">{maxBpm} BPM</span>
               </div>
             </PopoverContent>
           </Popover>
+
+          <span
+            className="inline-flex h-7 items-center rounded-md border border-[#292933] bg-[#0B0B0F] px-2 font-mono text-[11px] text-[#E4E4E7]"
+            title={
+              project.midi
+                ? `MIDI Time Signature at playhead: ${timeSignatureLabel}`
+                : 'Default Time Signature: 4/4'
+            }
+          >
+            {timeSignatureLabel}
+          </span>
 
           <Select
             value={String(playbackRate)}
@@ -796,11 +821,11 @@ export function StudioTimeline({
               void audioEngine.ensureStarted(project.scene.audio);
               toggleMetronome();
             }}
-            title={`Metronome synced to MIDI tempo (${effectiveBpm} BPM · ${project.midi?.timeSignature.join('/') ?? '4/4'})`}
+            title={`Metronome synced to MIDI tempo (${effectiveBpmDisplay} BPM · ${timeSignatureLabel})`}
             aria-pressed={metronomeEnabled}
           >
             <MetronomeIcon className="h-3 w-3" />
-            Metronome
+            Metronome · {timeSignatureLabel}
           </Button>
 
           <div className="flex items-center rounded-md border border-[#292933] bg-[#0B0B0F] p-0.5">

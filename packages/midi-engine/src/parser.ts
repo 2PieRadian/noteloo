@@ -197,12 +197,43 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
   }
 
   const tempos = (rawMidi.header.tempos ?? []).map((t) => ({
-    time: Number((t.time ?? 0).toFixed(4)),
-    ticks: t.ticks,
-    bpm: Math.round(t.bpm * 100) / 100,
+    time: Number((t.time ?? rawMidi.header.ticksToSeconds(t.ticks)).toFixed(6)),
+    ticks: Math.max(0, Math.round(t.ticks)),
+    bpm: Number(t.bpm.toFixed(6)),
   }));
 
-  const primaryTimeSig = rawMidi.header.timeSignatures?.[0]?.timeSignature ?? [4, 4];
+  const rawTimeSigs = (rawMidi.header.timeSignatures ?? [])
+    .map((ts) => ({
+      time: Number(rawMidi.header.ticksToSeconds(ts.ticks).toFixed(6)),
+      ticks: Math.max(0, Math.round(ts.ticks)),
+      numerator: Math.max(1, Math.round(ts.timeSignature?.[0] ?? 4)),
+      denominator: Math.max(1, Math.round(ts.timeSignature?.[1] ?? 4)),
+    }))
+    .sort((a, b) => a.ticks - b.ticks);
+
+  const timeSignatures: Array<{
+    time: number;
+    ticks: number;
+    numerator: number;
+    denominator: number;
+  }> = [];
+  for (const ts of rawTimeSigs) {
+    const last = timeSignatures[timeSignatures.length - 1];
+    if (last && last.ticks === ts.ticks) {
+      last.numerator = ts.numerator;
+      last.denominator = ts.denominator;
+      last.time = ts.time;
+    } else {
+      timeSignatures.push(ts);
+    }
+  }
+  if (timeSignatures.length === 0) {
+    timeSignatures.push({ time: 0, ticks: 0, numerator: 4, denominator: 4 });
+  } else if (timeSignatures[0]!.ticks > 0) {
+    timeSignatures.unshift({ time: 0, ticks: 0, numerator: 4, denominator: 4 });
+  }
+
+  const primaryTimeSig = timeSignatures[0]!;
 
   return {
     id: `midi_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -211,7 +242,8 @@ export function parseMidiArrayBuffer(buffer: ArrayBuffer, fileName = 'untitled.m
     duration: Math.max(1, Number(rawMidi.duration.toFixed(3))),
     ppq: rawMidi.header.ppq || 480,
     bpm: tempos[0]?.bpm ?? 120,
-    timeSignature: [primaryTimeSig[0] ?? 4, primaryTimeSig[1] ?? 4],
+    timeSignature: [primaryTimeSig.numerator, primaryTimeSig.denominator],
+    timeSignatures,
     tempos: tempos.length > 0 ? tempos : [{ time: 0, ticks: 0, bpm: 120 }],
     tracks,
     totalNotes,
