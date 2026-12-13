@@ -1,15 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { computeMidiEnergyPeaks, PianoAudioEngine } from '@noteloo/audio-engine';
+import { PianoAudioEngine } from '@noteloo/audio-engine';
 import { useStudioStore } from '@noteloo/editor-core';
 import { buildMidiIndex, getMidiBpmAtTime, getMidiTimeSignatureAtTime } from '@noteloo/midi-engine';
 import {
-  Badge,
   Button,
   Input,
   Popover,
   PopoverContent,
   PopoverTrigger,
-  ScrollArea,
   Select,
   SelectContent,
   SelectItem,
@@ -62,6 +60,55 @@ function formatTimecode(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 }
 
+function formatRulerTick(sec: number, showDecimals: boolean): string {
+  const totalCs = Math.max(0, Math.round(sec * 100));
+  const m = Math.floor(totalCs / 6000);
+  const s = Math.floor((totalCs % 6000) / 100);
+  const cs = totalCs % 100;
+  if (showDecimals || (cs !== 0 && sec < 60)) {
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+interface RulerTick {
+  sec: number;
+  pct: number;
+  major: boolean;
+  label?: string;
+}
+
+const NICE_TICK_STEPS = [0.5, 1, 2, 5, 10, 15, 20, 30, 60, 120, 300];
+
+function buildRulerTicks(duration: number, zoom: number): RulerTick[] {
+  const safeDuration = Math.max(1, duration);
+  const targetMajorCount = Math.max(4, Math.min(16, Math.round(8 * Math.max(1, zoom))));
+  const rawStep = safeDuration / targetMajorCount;
+  const majorStep =
+    NICE_TICK_STEPS.find((step) => step >= rawStep) ?? NICE_TICK_STEPS[NICE_TICK_STEPS.length - 1]!;
+  const minorSubdivisions = majorStep >= 10 ? 2 : majorStep >= 2 ? 2 : 1;
+  const minorStep = majorStep / minorSubdivisions;
+  const showDecimals = majorStep < 1;
+
+  const ticks: RulerTick[] = [];
+  const totalSteps = Math.floor(safeDuration / minorStep + 1e-6);
+
+  for (let i = 0; i <= totalSteps; i++) {
+    const sec = Number((i * minorStep).toFixed(3));
+    if (sec > safeDuration + 1e-4) break;
+    const pct = Math.min(100, Math.max(0, (sec / safeDuration) * 100));
+    const isMajor = i % minorSubdivisions === 0;
+    ticks.push({
+      sec,
+      pct,
+      major: isMajor,
+      label: isMajor ? formatRulerTick(sec, showDecimals) : undefined,
+    });
+  }
+
+  return ticks;
+}
+
 export function StudioTimeline({
   audioEngine,
   timeUiListenerRef,
@@ -88,11 +135,6 @@ export function StudioTimeline({
   const addKeyframes = useStudioStore((s) => s.addKeyframes);
   const removeKeyframes = useStudioStore((s) => s.removeKeyframes);
 
-  const energyPeaks = useMemo(
-    () => computeMidiEnergyPeaks(project?.midi ?? null, 120),
-    [project?.midi],
-  );
-
   const keyframeGroups = useMemo(() => {
     const kfs = project?.keyframes ?? [];
     const byTime = new Map<string, { time: number; ids: string[]; properties: string[] }>();
@@ -111,6 +153,11 @@ export function StudioTimeline({
 
   const duration = Math.max(10, project?.duration ?? 10);
 
+  const rulerTicks = useMemo(
+    () => buildRulerTicks(duration, timelineZoom),
+    [duration, timelineZoom],
+  );
+
   const seekBarRef = useRef<HTMLDivElement>(null);
   const seekTrackRef = useRef<HTMLDivElement>(null);
   const seekFillRef = useRef<HTMLDivElement>(null);
@@ -128,13 +175,13 @@ export function StudioTimeline({
 
   const loopMax = Math.max(0.5, project?.duration ?? duration);
   const loopMinSpan = Math.min(0.25, loopMax);
-  const loopStart = Math.max(
-    0,
-    Math.min(loopMax - loopMinSpan, project?.loopStart ?? 0),
-  );
+  const loopStart = Math.max(0, Math.min(loopMax - loopMinSpan, project?.loopStart ?? 0));
   const loopEnd = Math.max(
     loopStart + loopMinSpan,
-    Math.min(loopMax, (project?.loopEnd ?? 0) > (project?.loopStart ?? 0) ? (project?.loopEnd ?? loopMax) : loopMax),
+    Math.min(
+      loopMax,
+      (project?.loopEnd ?? 0) > (project?.loopStart ?? 0) ? (project?.loopEnd ?? loopMax) : loopMax,
+    ),
   );
 
   const [midiBpmAtPlayhead, setMidiBpmAtPlayhead] = useState(() =>
@@ -254,9 +301,7 @@ export function StudioTimeline({
   const handleSetLoopA = useCallback(() => {
     const a = Math.min(loopMax - loopMinSpan, getAnchorSec());
     const b =
-      loopEnd <= a + loopMinSpan
-        ? Math.min(loopMax, Math.max(a + loopMinSpan, a + 4))
-        : loopEnd;
+      loopEnd <= a + loopMinSpan ? Math.min(loopMax, Math.max(a + loopMinSpan, a + 4)) : loopEnd;
     setLoop(true, a, b);
     notifyToast('Loop A set', {
       description: `${formatTimecode(a)} → ${formatTimecode(b)}`,
@@ -267,9 +312,7 @@ export function StudioTimeline({
   const handleSetLoopB = useCallback(() => {
     const b = Math.max(loopMinSpan, getAnchorSec());
     const a =
-      loopStart >= b - loopMinSpan
-        ? Math.max(0, Math.min(b - loopMinSpan, b - 4))
-        : loopStart;
+      loopStart >= b - loopMinSpan ? Math.max(0, Math.min(b - loopMinSpan, b - 4)) : loopStart;
     setLoop(true, a, b);
     notifyToast('Loop B set', {
       description: `${formatTimecode(a)} → ${formatTimecode(b)}`,
@@ -477,11 +520,12 @@ export function StudioTimeline({
   const keyframesEnabled = project.scene.keyframesEnabled ?? true;
 
   return (
-    <div className="flex flex-col border-t border-[#292933] bg-[#121216] noteloo-interactive">
+    <div className="flex select-none flex-col border-t border-[#292933] bg-[#121216] noteloo-interactive">
       {/* Timeline Transport Header */}
-      <div className="flex flex-col gap-3 border-b border-[#292933] px-3 py-1.5">
-        <div className="grid w-full grid-cols-[1fr_auto_1fr] items-center gap-2">
-          <div className="flex shrink-0 items-center gap-1.5 justify-self-start">
+      <div className="flex flex-col gap-2 border-b border-[#292933] bg-[#121216] px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Left: Drawer Toggle + Transport Controls + Timecode */}
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               size="icon-sm"
               variant="ghost"
@@ -494,35 +538,204 @@ export function StudioTimeline({
                 <ChevronUp className="h-4 w-4" />
               )}
             </Button>
-            <Button size="icon-sm" variant="ghost" onClick={handleStop} aria-label="Stop">
-              <Square className="h-3 w-3" />
-            </Button>
-            <span ref={timecodeElRef} className="ml-2 font-mono text-xs text-[#E4E4E7]">
-              {formatTimecode(initialClamped)}
-            </span>
-            <span className="font-mono text-xs text-[#A1A1AA]">/ {formatTimecode(duration)}</span>
+
+            <div className="flex items-center gap-1 rounded-full border border-[#292933] bg-[#0B0B0F] p-0.5">
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                className="h-7 w-7 rounded-full"
+                onClick={handleStop}
+                aria-label="Stop"
+              >
+                <Square className="h-3 w-3" />
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                className="h-7 rounded-full px-3.5 gap-1.5 text-xs"
+                onClick={() => void handleTogglePlay()}
+              >
+                {isPlaying ? (
+                  <>
+                    <Pause className="h-3.5 w-3.5" />
+                    Pause
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5" />
+                    Play
+                  </>
+                )}
+              </Button>
+            </div>
+
+            <div className="flex items-center gap-1 rounded-md border border-[#292933] bg-[#0B0B0F] px-2.5 py-1 font-mono text-xs tabular-nums">
+              <span ref={timecodeElRef} className="font-semibold text-[#E4E4E7]">
+                {formatTimecode(initialClamped)}
+              </span>
+              <span className="text-[#52525B]">/</span>
+              <span className="text-[#A1A1AA]">{formatTimecode(duration)}</span>
+            </div>
           </div>
 
-          <Button
-            size="sm"
-            variant="default"
-            className="h-7 justify-self-center rounded-full px-3.5 gap-1.5 text-xs"
-            onClick={() => void handleTogglePlay()}
-          >
-            {isPlaying ? (
-              <>
-                <Pause className="h-3.5 w-3.5" />
-                Pause
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5" />
-                Play
-              </>
-            )}
-          </Button>
+          {/* Right: Playback Tempo, Time Signature, Speed & Metronome */}
+          <div className="flex items-center gap-1 rounded-md border border-[#292933] bg-[#0B0B0F] p-0.5">
+            <Popover open={tempoOpen} onOpenChange={setTempoOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  size="sm"
+                  variant={Math.abs(playbackRate - 1) > 0.005 ? 'cyan' : 'ghost'}
+                  className="h-6 px-2 gap-1 font-mono text-[11px]"
+                  title={`Tempo: ${effectiveBpmDisplay} BPM (MIDI base: ${midiBaseBpmDisplay} BPM · ${timeSignatureLabel})`}
+                >
+                  <Gauge className="h-3 w-3" />
+                  {effectiveBpmDisplay} BPM
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-64 space-y-3 p-3 noteloo-interactive">
+                <div className="flex items-center justify-between">
+                  <span className="font-display text-xs font-semibold text-[#E4E4E7]">
+                    Tempo (BPM)
+                  </span>
+                  <span className="font-mono text-[10px] text-[#A1A1AA]">
+                    MIDI {midiBaseBpmDisplay} · {timeSignatureLabel}
+                  </span>
+                </div>
 
-          <div className="justify-self-end" aria-hidden="true" />
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="icon-sm"
+                    variant="secondary"
+                    onClick={() => applyTargetBpm(effectiveBpm - 5)}
+                    aria-label="Decrease tempo by 5 BPM"
+                    title="-5 BPM"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </Button>
+                  <Input
+                    type="number"
+                    min={minBpm}
+                    max={maxBpm}
+                    value={tempoDraft}
+                    aria-label="Tempo BPM"
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setTempoDraft(raw);
+                      const parsed = Number(raw);
+                      if (Number.isFinite(parsed) && parsed >= minBpm && parsed <= maxBpm) {
+                        applyTargetBpm(parsed);
+                      }
+                    }}
+                    onBlur={() => {
+                      const parsed = Number(tempoDraft);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        applyTargetBpm(parsed);
+                      } else {
+                        setTempoDraft(String(effectiveBpm));
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const parsed = Number(tempoDraft);
+                        if (Number.isFinite(parsed) && parsed > 0) {
+                          applyTargetBpm(parsed);
+                        }
+                        setTempoOpen(false);
+                      }
+                    }}
+                    className="h-7 flex-1 select-text text-center font-mono text-xs"
+                  />
+                  <Button
+                    size="icon-sm"
+                    variant="secondary"
+                    onClick={() => applyTargetBpm(effectiveBpm + 5)}
+                    aria-label="Increase tempo by 5 BPM"
+                    title="+5 BPM"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </Button>
+                </div>
+
+                <Slider
+                  value={[effectiveBpm]}
+                  min={minBpm}
+                  max={maxBpm}
+                  step={1}
+                  onValueChange={([val]) => {
+                    if (typeof val === 'number') {
+                      applyTargetBpm(val);
+                    }
+                  }}
+                  aria-label="Tempo BPM slider"
+                />
+
+                <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
+                  <span className="font-mono">{minBpm} BPM</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-6 px-2 gap-1 text-[10px]"
+                    disabled={Math.abs(playbackRate - 1) <= 0.005}
+                    onClick={() => applyPlaybackRate(1)}
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    Reset ({midiBaseBpmDisplay})
+                  </Button>
+                  <span className="font-mono">{maxBpm} BPM</span>
+                </div>
+              </PopoverContent>
+            </Popover>
+
+            <span className="h-3.5 w-px bg-[#292933]" aria-hidden="true" />
+
+            <span
+              className="inline-flex h-6 items-center px-2 font-mono text-[11px] text-[#A1A1AA]"
+              title={
+                project.midi
+                  ? `MIDI Time Signature at playhead: ${timeSignatureLabel}`
+                  : 'Default Time Signature: 4/4'
+              }
+            >
+              {timeSignatureLabel}
+            </span>
+
+            <span className="h-3.5 w-px bg-[#292933]" aria-hidden="true" />
+
+            <Select
+              value={String(playbackRate)}
+              onValueChange={(v) => applyPlaybackRate(Number(v))}
+            >
+              <SelectTrigger className="h-6 w-[66px] border-0 bg-transparent px-1.5 font-mono text-[11px] shadow-none hover:bg-[#1C1C23]">
+                <span>{Number(playbackRate.toFixed(2))}x</span>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="0.25">0.25x</SelectItem>
+                <SelectItem value="0.5">0.5x</SelectItem>
+                <SelectItem value="0.75">0.75x</SelectItem>
+                <SelectItem value="1">1.0x</SelectItem>
+                <SelectItem value="1.25">1.25x</SelectItem>
+                <SelectItem value="1.5">1.5x</SelectItem>
+                <SelectItem value="2">2.0x</SelectItem>
+              </SelectContent>
+            </Select>
+
+            <span className="h-3.5 w-px bg-[#292933]" aria-hidden="true" />
+
+            <Button
+              size="sm"
+              variant={metronomeEnabled ? 'cyan' : 'ghost'}
+              className="h-6 px-2 gap-1 text-[11px]"
+              onClick={() => {
+                void audioEngine.ensureStarted(project.scene.audio);
+                toggleMetronome();
+              }}
+              title={`Metronome synced to MIDI tempo (${effectiveBpmDisplay} BPM · ${timeSignatureLabel})`}
+              aria-pressed={metronomeEnabled}
+            >
+              <MetronomeIcon className="h-3 w-3" />
+              Metronome · {timeSignatureLabel}
+            </Button>
+          </div>
         </div>
 
         {/* Center MIDI Seekbar (click, drag, or scroll to scrub) */}
@@ -597,438 +810,339 @@ export function StudioTimeline({
             />
           </div>
         </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <div className="flex items-center rounded-md border border-[#292933] bg-[#0B0B0F] p-0.5">
-            <Button
-              size="sm"
-              variant={project.loopEnabled ? 'cyan' : 'ghost'}
-              className="h-6 px-2 gap-1 text-[11px]"
-              onClick={() => setLoop(!project.loopEnabled)}
-              title="Toggle A-B loop playback (L)"
-              aria-pressed={project.loopEnabled}
-            >
-              <Repeat className="h-3 w-3" />
-              {isCustomLoopRange ? 'A-B' : 'Loop'}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 px-1.5 font-mono text-[10px] text-[#22D3EE] hover:text-[#22D3EE]"
-              onClick={handleSetLoopA}
-              title="Set Loop Start (A) at playhead ([)"
-            >
-              A
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 px-1.5 font-mono text-[10px] text-[#22D3EE] hover:text-[#22D3EE]"
-              onClick={handleSetLoopB}
-              title="Set Loop End (B) at playhead (])"
-            >
-              B
-            </Button>
-            <Popover open={loopPopoverOpen} onOpenChange={setLoopPopoverOpen}>
-              <PopoverTrigger asChild>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-6 px-1.5 font-mono text-[10px] text-[#A1A1AA] hover:text-[#E4E4E7]"
-                  title="Edit A-B loop start and end times"
-                >
-                  {formatTimecode(loopStart)}–{formatTimecode(loopEnd)}
-                </Button>
-              </PopoverTrigger>
-              <PopoverContent align="start" className="w-72 space-y-3 p-3 noteloo-interactive">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="font-display text-xs font-semibold text-[#E4E4E7]">
-                      A-B Loop Range
-                    </p>
-                    <p className="text-[10px] text-[#A1A1AA]">
-                      Repeat a section between A and B. Shortcuts: L, [, ]
-                    </p>
-                  </div>
-                  <Switch
-                    aria-label="Enable A-B loop"
-                    checked={project.loopEnabled}
-                    onCheckedChange={(checked) => setLoop(checked)}
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-mono font-semibold text-[#22D3EE]">
-                      A (Start): {formatTimecode(loopStart)}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-5 px-1.5 font-mono text-[10px]"
-                        onClick={() =>
-                          setLoop(project.loopEnabled, Math.max(0, loopStart - 0.5), loopEnd)
-                        }
-                      >
-                        -0.5s
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-5 px-1.5 font-mono text-[10px]"
-                        onClick={() =>
-                          setLoop(
-                            project.loopEnabled,
-                            Math.min(loopEnd - loopMinSpan, loopStart + 0.5),
-                            loopEnd,
-                          )
-                        }
-                      >
-                        +0.5s
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="h-5 px-1.5 text-[10px]"
-                        onClick={handleSetLoopA}
-                      >
-                        Playhead
-                      </Button>
-                    </div>
-                  </div>
-                  <Slider
-                    aria-label="Loop A start time"
-                    min={0}
-                    max={Math.max(0.05, loopEnd - loopMinSpan)}
-                    step={0.05}
-                    value={[loopStart]}
-                    onValueChange={([v]) => {
-                      if (typeof v === 'number') {
-                        setLoop(true, v, loopEnd);
-                      }
-                    }}
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-mono font-semibold text-[#22D3EE]">
-                      B (End): {formatTimecode(loopEnd)}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-5 px-1.5 font-mono text-[10px]"
-                        onClick={() =>
-                          setLoop(
-                            project.loopEnabled,
-                            loopStart,
-                            Math.max(loopStart + loopMinSpan, loopEnd - 0.5),
-                          )
-                        }
-                      >
-                        -0.5s
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-5 px-1.5 font-mono text-[10px]"
-                        onClick={() =>
-                          setLoop(project.loopEnabled, loopStart, Math.min(loopMax, loopEnd + 0.5))
-                        }
-                      >
-                        +0.5s
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        className="h-5 px-1.5 text-[10px]"
-                        onClick={handleSetLoopB}
-                      >
-                        Playhead
-                      </Button>
-                    </div>
-                  </div>
-                  <Slider
-                    aria-label="Loop B end time"
-                    min={Math.min(loopMax - 0.05, loopStart + loopMinSpan)}
-                    max={loopMax}
-                    step={0.05}
-                    value={[loopEnd]}
-                    onValueChange={([v]) => {
-                      if (typeof v === 'number') {
-                        setLoop(true, loopStart, v);
-                      }
-                    }}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between border-t border-[#292933] pt-2">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-[10px]"
-                    onClick={() => seekTo(loopStart)}
-                  >
-                    Jump to A
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 gap-1 text-[10px]"
-                    disabled={!project.loopEnabled && !isCustomLoopRange}
-                    onClick={handleResetLoop}
-                  >
-                    <RotateCcw className="h-2.5 w-2.5" />
-                    Reset Full
-                  </Button>
-                </div>
-              </PopoverContent>
-            </Popover>
-          </div>
-
-          <Popover open={tempoOpen} onOpenChange={setTempoOpen}>
-            <PopoverTrigger asChild>
-              <Button
-                size="sm"
-                variant={Math.abs(playbackRate - 1) > 0.005 ? 'cyan' : 'secondary'}
-                className="h-7 px-2 gap-1 text-[11px] font-mono"
-                title={`Tempo: ${effectiveBpmDisplay} BPM (MIDI base: ${midiBaseBpmDisplay} BPM · ${timeSignatureLabel})`}
-              >
-                <Gauge className="h-3 w-3" />
-                {effectiveBpmDisplay} BPM
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-64 space-y-3 p-3 noteloo-interactive">
-              <div className="flex items-center justify-between">
-                <span className="font-display text-xs font-semibold text-[#E4E4E7]">
-                  Tempo (BPM)
-                </span>
-                <span className="font-mono text-[10px] text-[#A1A1AA]">
-                  MIDI {midiBaseBpmDisplay} · {timeSignatureLabel}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="icon-sm"
-                  variant="secondary"
-                  onClick={() => applyTargetBpm(effectiveBpm - 5)}
-                  aria-label="Decrease tempo by 5 BPM"
-                  title="-5 BPM"
-                >
-                  <Minus className="h-3 w-3" />
-                </Button>
-                <Input
-                  type="number"
-                  min={minBpm}
-                  max={maxBpm}
-                  value={tempoDraft}
-                  aria-label="Tempo BPM"
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    setTempoDraft(raw);
-                    const parsed = Number(raw);
-                    if (Number.isFinite(parsed) && parsed >= minBpm && parsed <= maxBpm) {
-                      applyTargetBpm(parsed);
-                    }
-                  }}
-                  onBlur={() => {
-                    const parsed = Number(tempoDraft);
-                    if (Number.isFinite(parsed) && parsed > 0) {
-                      applyTargetBpm(parsed);
-                    } else {
-                      setTempoDraft(String(effectiveBpm));
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      const parsed = Number(tempoDraft);
-                      if (Number.isFinite(parsed) && parsed > 0) {
-                        applyTargetBpm(parsed);
-                      }
-                      setTempoOpen(false);
-                    }
-                  }}
-                  className="h-7 flex-1 text-center font-mono text-xs"
-                />
-                <Button
-                  size="icon-sm"
-                  variant="secondary"
-                  onClick={() => applyTargetBpm(effectiveBpm + 5)}
-                  aria-label="Increase tempo by 5 BPM"
-                  title="+5 BPM"
-                >
-                  <Plus className="h-3 w-3" />
-                </Button>
-              </div>
-
-              <Slider
-                value={[effectiveBpm]}
-                min={minBpm}
-                max={maxBpm}
-                step={1}
-                onValueChange={([val]) => {
-                  if (typeof val === 'number') {
-                    applyTargetBpm(val);
-                  }
-                }}
-                aria-label="Tempo BPM slider"
-              />
-
-              <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
-                <span className="font-mono">{minBpm} BPM</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-6 px-2 gap-1 text-[10px]"
-                  disabled={Math.abs(playbackRate - 1) <= 0.005}
-                  onClick={() => applyPlaybackRate(1)}
-                >
-                  <RotateCcw className="h-2.5 w-2.5" />
-                  Reset ({midiBaseBpmDisplay})
-                </Button>
-                <span className="font-mono">{maxBpm} BPM</span>
-              </div>
-            </PopoverContent>
-          </Popover>
-
-          <span
-            className="inline-flex h-7 items-center rounded-md border border-[#292933] bg-[#0B0B0F] px-2 font-mono text-[11px] text-[#E4E4E7]"
-            title={
-              project.midi
-                ? `MIDI Time Signature at playhead: ${timeSignatureLabel}`
-                : 'Default Time Signature: 4/4'
-            }
-          >
-            {timeSignatureLabel}
-          </span>
-
-          <Select
-            value={String(playbackRate)}
-            onValueChange={(v) => applyPlaybackRate(Number(v))}
-          >
-            <SelectTrigger className="h-7 w-[72px] text-[11px] font-mono">
-              <span>{Number(playbackRate.toFixed(2))}x</span>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="0.25">0.25x</SelectItem>
-              <SelectItem value="0.5">0.5x</SelectItem>
-              <SelectItem value="0.75">0.75x</SelectItem>
-              <SelectItem value="1">1.0x</SelectItem>
-              <SelectItem value="1.25">1.25x</SelectItem>
-              <SelectItem value="1.5">1.5x</SelectItem>
-              <SelectItem value="2">2.0x</SelectItem>
-            </SelectContent>
-          </Select>
-
-          <Button
-            size="sm"
-            variant={metronomeEnabled ? 'cyan' : 'ghost'}
-            className="h-7 px-2 gap-1 text-[11px]"
-            onClick={() => {
-              void audioEngine.ensureStarted(project.scene.audio);
-              toggleMetronome();
-            }}
-            title={`Metronome synced to MIDI tempo (${effectiveBpmDisplay} BPM · ${timeSignatureLabel})`}
-            aria-pressed={metronomeEnabled}
-          >
-            <MetronomeIcon className="h-3 w-3" />
-            Metronome · {timeSignatureLabel}
-          </Button>
-
-          <div className="flex items-center rounded-md border border-[#292933] bg-[#0B0B0F] p-0.5">
-            <Button
-              size="sm"
-              variant={keyframesEnabled ? 'cyan' : 'ghost'}
-              className="h-6 px-2 gap-1 text-[11px]"
-              onClick={() => {
-                const next = !keyframesEnabled;
-                setKeyframesEnabled(next);
-                notifyToast(next ? 'Keyframes enabled' : 'Keyframes disabled', {
-                  description: next
-                    ? 'Timeline keyframes are active.'
-                    : 'Your saved keyframes are paused and preserved.',
-                  variant: 'info',
-                });
-              }}
-              aria-pressed={keyframesEnabled}
-              title={
-                keyframesEnabled
-                  ? 'Disable keyframes temporarily without deleting them'
-                  : 'Re-enable saved keyframes'
-              }
-            >
-              {keyframesEnabled ? 'KF On' : 'KF Off'}
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-6 px-2 gap-1 text-[11px] text-[#E4E4E7]"
-              onClick={handleAddCameraKeyframe}
-              title="Anchor current camera angle at playhead"
-            >
-              <Diamond
-                className={`h-3 w-3 ${keyframesEnabled ? 'text-[#22D3EE]' : 'text-[#71717A]'}`}
-              />
-              Keyframe Camera
-            </Button>
-          </div>
-
-          <div className="flex items-center gap-1 border-l border-[#292933] pl-2">
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              onClick={() => setTimelineZoom(timelineZoom - 0.25)}
-              aria-label="Zoom out timeline"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </Button>
-            <span className="font-mono text-[10px] text-[#A1A1AA]">
-              {Math.round(timelineZoom * 100)}%
-            </span>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              onClick={() => setTimelineZoom(timelineZoom + 0.25)}
-              aria-label="Zoom in timeline"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        </div>
       </div>
 
-      {/* Expandable Multi-Track Timeline */}
+      {/* Expandable Functional Timeline (Ruler + Zoom, A-B Loop, Camera Keyframes) */}
       {bottomPanelOpen && (
-        <ScrollArea className="h-48">
+        <div
+          className={`noteloo-timeline-scroll max-h-44 overflow-y-auto bg-[#09090B] ${
+            timelineZoom > 1 ? 'overflow-x-auto' : 'overflow-x-hidden'
+          }`}
+        >
           <div
             className="relative min-w-full"
             style={{ width: `${Math.max(100, timelineZoom * 100)}%` }}
           >
-            {/* Time Ruler + Scrubber */}
-            <div className="flex h-7 items-center border-b border-[#292933] bg-[#09090B]">
-              <div className="w-36 shrink-0 border-r border-[#292933] px-3 text-[10px] font-medium text-[#71717A]">
-                Timeline
+            {/* Sticky Time Ruler + Zoom */}
+            <div className="sticky top-0 z-30 flex h-9 items-center border-b border-[#292933] bg-[#0D0D12]">
+              <div className="sticky left-0 z-50 flex h-full w-72 shrink-0 items-center justify-between gap-2 border-r border-[#292933] bg-[#101016] px-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="font-display text-[11px] font-semibold tracking-tight text-[#E4E4E7]">
+                    Timeline
+                  </span>
+                  <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
+                    {formatTimecode(duration)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-0.5 rounded border border-[#292933] bg-[#0B0B0F] px-0.5 py-0.5">
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="h-5 w-5"
+                    onClick={() => setTimelineZoom(timelineZoom - 0.25)}
+                    aria-label="Zoom out timeline"
+                  >
+                    <ZoomOut className="h-3 w-3" />
+                  </Button>
+                  <span className="w-9 text-center font-mono text-[10px] tabular-nums text-[#A1A1AA]">
+                    {Math.round(timelineZoom * 100)}%
+                  </span>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="h-5 w-5"
+                    onClick={() => setTimelineZoom(timelineZoom + 0.25)}
+                    aria-label="Zoom in timeline"
+                  >
+                    <ZoomIn className="h-3 w-3" />
+                  </Button>
+                </div>
               </div>
-              <div
-                ref={rulerTrackRef}
-                onClick={handleRulerClick}
-                className="relative h-full flex-1 cursor-pointer"
-              >
-                {/* A-B Loop Region & Draggable Handles */}
-                {(project.loopEnabled || isCustomLoopRange) && (
-                  <>
+              <div className="h-full min-w-0 flex-1 bg-[#0A0A0F] px-3">
+                <div
+                  ref={rulerTrackRef}
+                  onClick={handleRulerClick}
+                  className="relative h-full w-full cursor-pointer"
+                  title="Click anywhere on the ruler to seek"
+                >
+                  {rulerTicks.map((tick) => {
+                    const alignClass =
+                      tick.pct < 3
+                        ? 'translate-x-0'
+                        : tick.pct > 94
+                          ? '-translate-x-full'
+                          : '-translate-x-1/2';
+                    return (
+                      <React.Fragment key={tick.sec}>
+                        <div
+                          className={`pointer-events-none absolute bottom-0 w-px ${
+                            tick.major ? 'h-2.5 bg-[#3F3F4E]' : 'h-1.5 bg-[#272732]'
+                          }`}
+                          style={{ left: `${tick.pct}%` }}
+                        />
+                        {tick.major && tick.label && (
+                          <span
+                            className={`pointer-events-none absolute top-2 font-mono text-[10px] tabular-nums text-[#A1A1AA] ${alignClass}`}
+                            style={{ left: `${tick.pct}%` }}
+                          >
+                            {tick.label}
+                          </span>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Functional Lanes + Vertical Grid Overlay */}
+            <div className="relative">
+              {/* Vertical Gridlines & Active Loop Column */}
+              <div className="pointer-events-none absolute inset-y-0 left-72 right-0 z-0 px-3">
+                <div className="relative h-full w-full">
+                  {rulerTicks
+                    .filter((t) => t.major && t.pct > 0 && t.pct < 100)
+                    .map((t) => (
+                      <div
+                        key={t.sec}
+                        className="absolute inset-y-0 w-px bg-[#292933]/40"
+                        style={{ left: `${t.pct}%` }}
+                      />
+                    ))}
+                  {(project.loopEnabled || isCustomLoopRange) && (
                     <div
-                      className="pointer-events-none absolute inset-y-0 border-x border-[#22D3EE]/70"
+                      className="absolute inset-y-0 border-x border-[#22D3EE]/30"
                       style={{
                         left: `${loopStartPct}%`,
                         width: `${Math.max(0.5, loopEndPct - loopStartPct)}%`,
                         backgroundColor: project.loopEnabled
+                          ? 'rgba(34, 211, 238, 0.06)'
+                          : 'rgba(34, 211, 238, 0.025)',
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {/* Row 1: A-B Loop (All Loop Controls + Draggable A/B Handles) */}
+              <div className="flex h-9 items-center border-b border-[#292933]/70 bg-[#0B0B10]/80">
+                <div className="sticky left-0 z-40 flex h-full w-72 shrink-0 items-center justify-between gap-1 border-r border-[#292933] bg-[#121218] px-2.5">
+                  <div className="flex items-center gap-0.5">
+                    <Button
+                      size="sm"
+                      variant={project.loopEnabled ? 'cyan' : 'ghost'}
+                      className="h-6 px-2 gap-1 text-[11px]"
+                      onClick={() => setLoop(!project.loopEnabled)}
+                      title="Toggle A-B loop playback (L)"
+                      aria-pressed={project.loopEnabled}
+                    >
+                      <Repeat className="h-3 w-3" />
+                      {isCustomLoopRange ? 'A-B' : 'Loop'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 font-mono text-[10px] text-[#22D3EE] hover:text-[#22D3EE]"
+                      onClick={handleSetLoopA}
+                      title="Set Loop Start (A) at playhead ([)"
+                    >
+                      A
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-1.5 font-mono text-[10px] text-[#22D3EE] hover:text-[#22D3EE]"
+                      onClick={handleSetLoopB}
+                      title="Set Loop End (B) at playhead (])"
+                    >
+                      B
+                    </Button>
+                  </div>
+
+                  <Popover open={loopPopoverOpen} onOpenChange={setLoopPopoverOpen}>
+                    <PopoverTrigger asChild>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-6 px-1.5 font-mono text-[10px] tabular-nums text-[#A1A1AA] hover:text-[#E4E4E7]"
+                        title="Edit A-B loop start and end times"
+                      >
+                        {formatTimecode(loopStart)}–{formatTimecode(loopEnd)}
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      className="w-72 space-y-3 p-3 noteloo-interactive"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="font-display text-xs font-semibold text-[#E4E4E7]">
+                            A-B Loop Range
+                          </p>
+                          <p className="text-[10px] text-[#A1A1AA]">
+                            Repeat a section between A and B. Shortcuts: L, [, ]
+                          </p>
+                        </div>
+                        <Switch
+                          aria-label="Enable A-B loop"
+                          checked={project.loopEnabled}
+                          onCheckedChange={(checked) => setLoop(checked)}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-mono font-semibold text-[#22D3EE]">
+                            A (Start): {formatTimecode(loopStart)}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-5 px-1.5 font-mono text-[10px]"
+                              onClick={() =>
+                                setLoop(project.loopEnabled, Math.max(0, loopStart - 0.5), loopEnd)
+                              }
+                            >
+                              -0.5s
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-5 px-1.5 font-mono text-[10px]"
+                              onClick={() =>
+                                setLoop(
+                                  project.loopEnabled,
+                                  Math.min(loopEnd - loopMinSpan, loopStart + 0.5),
+                                  loopEnd,
+                                )
+                              }
+                            >
+                              +0.5s
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="h-5 px-1.5 text-[10px]"
+                              onClick={handleSetLoopA}
+                            >
+                              Playhead
+                            </Button>
+                          </div>
+                        </div>
+                        <Slider
+                          aria-label="Loop A start time"
+                          min={0}
+                          max={Math.max(0.05, loopEnd - loopMinSpan)}
+                          step={0.05}
+                          value={[loopStart]}
+                          onValueChange={([v]) => {
+                            if (typeof v === 'number') {
+                              setLoop(true, v, loopEnd);
+                            }
+                          }}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-mono font-semibold text-[#22D3EE]">
+                            B (End): {formatTimecode(loopEnd)}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-5 px-1.5 font-mono text-[10px]"
+                              onClick={() =>
+                                setLoop(
+                                  project.loopEnabled,
+                                  loopStart,
+                                  Math.max(loopStart + loopMinSpan, loopEnd - 0.5),
+                                )
+                              }
+                            >
+                              -0.5s
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-5 px-1.5 font-mono text-[10px]"
+                              onClick={() =>
+                                setLoop(
+                                  project.loopEnabled,
+                                  loopStart,
+                                  Math.min(loopMax, loopEnd + 0.5),
+                                )
+                              }
+                            >
+                              +0.5s
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="h-5 px-1.5 text-[10px]"
+                              onClick={handleSetLoopB}
+                            >
+                              Playhead
+                            </Button>
+                          </div>
+                        </div>
+                        <Slider
+                          aria-label="Loop B end time"
+                          min={Math.min(loopMax - 0.05, loopStart + loopMinSpan)}
+                          max={loopMax}
+                          step={0.05}
+                          value={[loopEnd]}
+                          onValueChange={([v]) => {
+                            if (typeof v === 'number') {
+                              setLoop(true, loopStart, v);
+                            }
+                          }}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between border-t border-[#292933] pt-2">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 text-[10px]"
+                          onClick={() => seekTo(loopStart)}
+                        >
+                          Jump to A
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-6 px-2 gap-1 text-[10px]"
+                          disabled={!project.loopEnabled && !isCustomLoopRange}
+                          onClick={handleResetLoop}
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          Reset Full
+                        </Button>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                </div>
+
+                <div className="relative z-10 h-full min-w-0 flex-1 px-3">
+                  <div
+                    onClick={handleRulerClick}
+                    className="relative h-full w-full cursor-pointer"
+                    title="Drag A or B handles to set loop range, or click to seek"
+                  >
+                    <div
+                      className="pointer-events-none absolute inset-y-1.5 rounded border transition-colors"
+                      style={{
+                        left: `${loopStartPct}%`,
+                        width: `${Math.max(0.5, loopEndPct - loopStartPct)}%`,
+                        borderColor: project.loopEnabled
+                          ? 'rgba(34, 211, 238, 0.6)'
+                          : 'rgba(34, 211, 238, 0.22)',
+                        backgroundColor: project.loopEnabled
                           ? 'rgba(34, 211, 238, 0.16)'
-                          : 'rgba(34, 211, 238, 0.06)',
+                          : 'rgba(34, 211, 238, 0.05)',
                       }}
                     />
                     <button
@@ -1036,7 +1150,11 @@ export function StudioTimeline({
                       onPointerDown={(e) => startDragLoopMarker('A', e)}
                       onClick={(e) => e.stopPropagation()}
                       title={`Drag Loop A (${formatTimecode(loopStart)})`}
-                      className="absolute top-0 z-10 flex h-3.5 -translate-x-1/2 cursor-ew-resize items-center rounded-b bg-[#22D3EE] px-1 font-mono text-[9px] font-bold text-[#09090B] shadow hover:bg-[#67E8F9]"
+                      className={`absolute top-1/2 z-20 flex h-5 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center rounded px-1.5 font-mono text-[9px] font-bold shadow transition-colors ${
+                        project.loopEnabled
+                          ? 'bg-[#22D3EE] text-[#09090B] hover:bg-[#67E8F9]'
+                          : 'border border-[#22D3EE]/50 bg-[#121218] text-[#22D3EE] hover:bg-[#22D3EE] hover:text-[#09090B]'
+                      }`}
                       style={{ left: `${loopStartPct}%` }}
                     >
                       A
@@ -1046,124 +1164,116 @@ export function StudioTimeline({
                       onPointerDown={(e) => startDragLoopMarker('B', e)}
                       onClick={(e) => e.stopPropagation()}
                       title={`Drag Loop B (${formatTimecode(loopEnd)})`}
-                      className="absolute top-0 z-10 flex h-3.5 -translate-x-1/2 cursor-ew-resize items-center rounded-b bg-[#22D3EE] px-1 font-mono text-[9px] font-bold text-[#09090B] shadow hover:bg-[#67E8F9]"
+                      className={`absolute top-1/2 z-20 flex h-5 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center rounded px-1.5 font-mono text-[9px] font-bold shadow transition-colors ${
+                        project.loopEnabled
+                          ? 'bg-[#22D3EE] text-[#09090B] hover:bg-[#67E8F9]'
+                          : 'border border-[#22D3EE]/50 bg-[#121218] text-[#22D3EE] hover:bg-[#22D3EE] hover:text-[#09090B]'
+                      }`}
                       style={{ left: `${loopEndPct}%` }}
                     >
                       B
                     </button>
-                  </>
-                )}
-                {[0, 0.25, 0.5, 0.75, 1].map((mark) => (
-                  <span
-                    key={mark}
-                    className={`pointer-events-none absolute top-1.5 font-mono text-[10px] text-[#A1A1AA] ${
-                      mark === 0
-                        ? 'translate-x-1'
-                        : mark === 1
-                          ? '-translate-x-full pr-1'
-                          : '-translate-x-1/2'
-                    }`}
-                    style={{ left: `${mark * 100}%` }}
-                  >
-                    {formatTimecode(duration * mark)}
-                  </span>
-                ))}
-                {/* Keyframe Diamonds */}
-                {keyframeGroups.map((group) => {
-                  const isCameraOnly = group.properties.every((p) => p.startsWith('camera.'));
-                  const label = isCameraOnly ? 'Camera' : group.properties.join(', ');
-                  return (
-                    <button
-                      key={`${group.time.toFixed(2)}-${group.ids[0]}`}
-                      type="button"
-                      title={`${label} @ ${formatTimecode(group.time)}${keyframesEnabled ? '' : ' (disabled)'} (click to remove)`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeKeyframes(group.ids);
+                  </div>
+                </div>
+              </div>
+
+              {/* Row 2: Camera Keyframes (All Keyframe Controls + Diamond Markers) */}
+              <div className="flex h-9 items-center border-b border-[#292933]/60 bg-[#0B0B10]/80">
+                <div className="sticky left-0 z-40 flex h-full w-72 shrink-0 items-center justify-between gap-1.5 border-r border-[#292933] bg-[#121218] px-2.5">
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant={keyframesEnabled ? 'cyan' : 'ghost'}
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => {
+                        const next = !keyframesEnabled;
+                        setKeyframesEnabled(next);
+                        notifyToast(next ? 'Keyframes enabled' : 'Keyframes disabled', {
+                          description: next
+                            ? 'Timeline keyframes are active.'
+                            : 'Your saved keyframes are paused and preserved.',
+                          variant: 'info',
+                        });
                       }}
-                      className={`absolute bottom-0.5 -translate-x-1/2 hover:text-[#EF4444] ${
-                        keyframesEnabled ? 'text-[#22D3EE]' : 'text-[#71717A] opacity-50'
-                      }`}
-                      style={{ left: `${(group.time / duration) * 100}%` }}
+                      aria-pressed={keyframesEnabled}
+                      title={
+                        keyframesEnabled
+                          ? 'Disable keyframes temporarily without deleting them'
+                          : 'Re-enable saved keyframes'
+                      }
                     >
-                      <Diamond className="h-3 w-3 fill-current" />
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* MIDI Energy Waveform Strip */}
-            <div className="flex h-8 items-center border-b border-[#292933] bg-[#0F0F14]">
-              <div className="w-36 shrink-0 border-r border-[#292933] px-3 text-[11px] font-medium text-[#A1A1AA]">
-                Audio Energy
-              </div>
-              <div
-                onClick={handleRulerClick}
-                className="relative flex h-full flex-1 cursor-pointer items-end gap-px px-1 py-1"
-              >
-                {energyPeaks.map((amp, i) => (
-                  <div
-                    key={i}
-                    className="flex-1 rounded-t-sm bg-[#8B5CF6]/65"
-                    style={{ height: `${Math.round(amp * 100)}%` }}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Timeline Lanes */}
-            {project.timelineTracks.map((track) => (
-              <div
-                key={track.id}
-                className="flex h-9 items-center border-b border-[#292933]/70 bg-[#121216]"
-              >
-                <div className="flex w-36 shrink-0 items-center justify-between border-r border-[#292933] px-3">
-                  <span className="truncate text-[11px] font-medium text-[#E4E4E7]">
-                    {track.name}
+                      {keyframesEnabled ? 'KF On' : 'KF Off'}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      className="h-6 px-2 gap-1 text-[11px] text-[#E4E4E7]"
+                      onClick={handleAddCameraKeyframe}
+                      title="Anchor current camera angle at playhead"
+                    >
+                      <Diamond
+                        className={`h-3 w-3 ${keyframesEnabled ? 'text-[#22D3EE]' : 'text-[#71717A]'}`}
+                      />
+                      Keyframe Camera
+                    </Button>
+                  </div>
+                  <span
+                    className="rounded border border-[#292933] bg-[#1C1C23] px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[#A1A1AA]"
+                    title={`${keyframeGroups.length} saved camera keyframe${keyframeGroups.length === 1 ? '' : 's'}`}
+                  >
+                    {keyframeGroups.length}
                   </span>
-                  <Badge variant="secondary" className="px-1 py-0 text-[9px] uppercase">
-                    {track.kind}
-                  </Badge>
                 </div>
-                <div className="relative h-full flex-1 bg-[#09090B]/40">
-                  {track.clips.map((clip) => {
-                    const leftPct = Math.min(100, (clip.startTime / duration) * 100);
-                    const widthPct = Math.max(
-                      2,
-                      Math.min(100 - leftPct, ((clip.endTime - clip.startTime) / duration) * 100),
-                    );
-                    return (
-                      <div
-                        key={clip.id}
-                        className="absolute bottom-1.5 top-1.5 flex items-center overflow-hidden rounded-md border px-2 text-[10px] font-medium text-[#E4E4E7]"
-                        style={{
-                          left: `${leftPct}%`,
-                          width: `${widthPct}%`,
-                          borderColor: clip.color,
-                          backgroundColor: `${clip.color}28`,
-                        }}
-                      >
-                        <span className="truncate">{clip.label}</span>
+
+                <div className="relative z-10 h-full min-w-0 flex-1 px-3">
+                  <div onClick={handleRulerClick} className="relative h-full w-full cursor-pointer">
+                    {keyframeGroups.length === 0 ? (
+                      <div className="pointer-events-none flex h-full items-center truncate text-[10px] text-[#71717A]">
+                        Click &ldquo;Keyframe Camera&rdquo; on the left to anchor the camera at the
+                        playhead
                       </div>
-                    );
-                  })}
+                    ) : (
+                      keyframeGroups.map((group) => {
+                        const isCameraOnly = group.properties.every((p) => p.startsWith('camera.'));
+                        const label = isCameraOnly ? 'Camera' : group.properties.join(', ');
+                        return (
+                          <button
+                            key={`${group.time.toFixed(2)}-${group.ids[0]}`}
+                            type="button"
+                            title={`${label} @ ${formatTimecode(group.time)}${keyframesEnabled ? '' : ' (disabled)'} (click to remove)`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              removeKeyframes(group.ids);
+                            }}
+                            className={`absolute top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-[#EF4444]/15 hover:text-[#EF4444] ${
+                              keyframesEnabled ? 'text-[#22D3EE]' : 'text-[#71717A] opacity-50'
+                            }`}
+                            style={{ left: `${(group.time / duration) * 100}%` }}
+                          >
+                            <Diamond className="h-3.5 w-3.5 fill-current" />
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
               </div>
-            ))}
+            </div>
 
             {/* Playhead Needle */}
-            <div
-              className="pointer-events-none absolute bottom-0 top-0 left-36 right-0"
-            >
-              <div
-                ref={playheadNeedleRef}
-                className="absolute bottom-0 top-0 w-0.5 bg-[#22D3EE] shadow-[0_0_8px_#22D3EE]"
-                style={{ left: `${playheadPct}%` }}
-              />
+            <div className="pointer-events-none absolute inset-y-0 left-72 right-0 z-30 px-3">
+              <div className="relative h-full w-full">
+                <div
+                  ref={playheadNeedleRef}
+                  className="absolute inset-y-0 w-0.5 bg-[#22D3EE] shadow-[0_0_8px_#22D3EE]"
+                  style={{ left: `${playheadPct}%` }}
+                >
+                  <div className="absolute -left-[4px] top-0 h-2.5 w-2.5 rounded-b-sm bg-[#22D3EE] shadow-[0_0_6px_#22D3EE]" />
+                </div>
+              </div>
             </div>
           </div>
-        </ScrollArea>
+        </div>
       )}
     </div>
   );
