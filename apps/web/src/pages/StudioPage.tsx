@@ -46,6 +46,7 @@ export function StudioPage(): React.JSX.Element {
 
   const audioEngine = useMemo(() => new PianoAudioEngine(), []);
   const seekRequestRef = useRef<((sec: number) => void) | null>(null);
+  const timeUiListenerRef = useRef<((sec: number) => void) | null>(null);
 
   const project = useStudioStore((s) => s.project);
   const saveStatus = useStudioStore((s) => s.saveStatus);
@@ -63,8 +64,16 @@ export function StudioPage(): React.JSX.Element {
   const redo = useStudioStore((s) => s.redo);
 
   const [loading, setLoading] = useState(true);
-  const [currentSecDisplay, setCurrentSecDisplay] = useState(0);
   const [exportOpen, setExportOpen] = useState(false);
+
+  const handleTimeUiTick = useCallback((sec: number) => {
+    timeUiListenerRef.current?.(sec);
+  }, []);
+
+  const handleTimelineSeek = useCallback((sec: number) => {
+    seekRequestRef.current?.(sec);
+    timeUiListenerRef.current?.(sec);
+  }, []);
   const [savePresetOpen, setSavePresetOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
   const [importingDroppedMidi, setImportingDroppedMidi] = useState(false);
@@ -376,7 +385,7 @@ export function StudioPage(): React.JSX.Element {
           <StudioViewport3D
             audioEngine={audioEngine}
             seekRequestRef={seekRequestRef}
-            onTimeUiTick={setCurrentSecDisplay}
+            onTimeUiTick={handleTimeUiTick}
           />
         </div>
 
@@ -386,11 +395,8 @@ export function StudioPage(): React.JSX.Element {
       {/* Expandable Bottom Timeline */}
       <StudioTimeline
         audioEngine={audioEngine}
-        currentSecDisplay={currentSecDisplay}
-        onSeek={(sec) => {
-          seekRequestRef.current?.(sec);
-          setCurrentSecDisplay(sec);
-        }}
+        timeUiListenerRef={timeUiListenerRef}
+        onSeek={handleTimelineSeek}
       />
 
       {/* Unified Export Studio Dialog (Video, Audio, MIDI) */}

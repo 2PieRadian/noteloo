@@ -473,6 +473,7 @@ interface Key2DMeshEntry {
   isBlack: boolean;
   mesh: THREE.Mesh;
   material: THREE.MeshBasicMaterial;
+  isResting: boolean;
 }
 
 interface LiveNoteBar {
@@ -491,6 +492,7 @@ interface KeyMeshEntry {
   restY: number;
   currentPress: number;
   lastHand: 'left' | 'right';
+  isResting: boolean;
 }
 
 interface KeyFinishPreset {
@@ -910,6 +912,12 @@ export class NotelooSceneRenderer {
   private readonly dummy = new THREE.Object3D();
   private readonly tempColor = new THREE.Color();
   private readonly tempColorB = new THREE.Color();
+  private readonly baseWhiteColor = new THREE.Color('#F4F4F5');
+  private readonly baseBlackColor = new THREE.Color('#18181B');
+  private prevNoteCount = 0;
+  private prevPillarCount = 0;
+  private prevParticleCount = 0;
+  private prevRippleCount = 0;
   private elapsedClock = 0;
   private lastBodyModel = '';
   private customBgTexture: THREE.Texture | null = null;
@@ -1193,6 +1201,7 @@ export class NotelooSceneRenderer {
         restY,
         currentPress: 0,
         lastHand: k.midi < 60 ? 'left' : 'right',
+        isResting: true,
       });
     }
 
@@ -1266,6 +1275,7 @@ export class NotelooSceneRenderer {
         isBlack: k.isBlack,
         mesh,
         material: mat,
+        isResting: true,
       });
     }
 
@@ -1589,8 +1599,12 @@ export class NotelooSceneRenderer {
     const finishPreset = PIANO_KEY_FINISH_PRESETS[finish] ?? PIANO_KEY_FINISH_PRESETS.matte;
     const keyEnvMap = finishPreset.useEnvMap ? this.ensureKeyEnvMap() : null;
 
+    this.baseWhiteColor.set(next.piano.whiteKeyColor);
+    this.baseBlackColor.set(next.piano.blackKeyColor);
+
     for (const k of this.keyEntries) {
-      k.material.color.set(k.isBlack ? next.piano.blackKeyColor : next.piano.whiteKeyColor);
+      k.material.color.copy(k.isBlack ? this.baseBlackColor : this.baseWhiteColor);
+      k.isResting = false;
       k.material.roughness = k.isBlack
         ? finishPreset.blackRoughness
         : finishPreset.whiteRoughness;
@@ -1610,7 +1624,8 @@ export class NotelooSceneRenderer {
       }
     }
     for (const k2 of this.key2DEntries) {
-      k2.material.color.set(k2.isBlack ? next.piano.blackKeyColor : next.piano.whiteKeyColor);
+      k2.material.color.copy(k2.isBlack ? this.baseBlackColor : this.baseWhiteColor);
+      k2.isResting = true;
     }
     if (this.key2DHitLineMat) {
       this.key2DHitLineMat.color.set(next.piano.accentGlowColor);
@@ -2258,10 +2273,13 @@ export class NotelooSceneRenderer {
     }
 
     this.noteMesh.count = renderedNotes;
-    this.noteMesh.instanceMatrix.needsUpdate = true;
-    if (this.noteMesh.instanceColor) this.noteMesh.instanceColor.needsUpdate = true;
-    this.noteOpacityAttr.needsUpdate = true;
-    this.noteNotchAttr.needsUpdate = true;
+    if (renderedNotes > 0 || this.prevNoteCount > 0) {
+      this.noteMesh.instanceMatrix.needsUpdate = true;
+      if (this.noteMesh.instanceColor) this.noteMesh.instanceColor.needsUpdate = true;
+      this.noteOpacityAttr.needsUpdate = true;
+      this.noteNotchAttr.needsUpdate = true;
+    }
+    this.prevNoteCount = renderedNotes;
 
     // 2. Animate Keys (3D or 2D) + Spawn Triggered Effects on Note Onset
     const qualityMult = QUALITY_PRESETS[this.quality].particleMultiplier;
@@ -2269,6 +2287,15 @@ export class NotelooSceneRenderer {
     const hasPillars = effects.find((e) => e.enabled && e.effectId === 'musical-light-pulses');
     const hasRipples = effects.find(
       (e) => e.enabled && (e.effectId === 'water-ripples' || e.effectId === 'energy-waves'),
+    );
+    const hasParticleFx = effects.some(
+      (fx) =>
+        fx.enabled &&
+        (fx.effectId === 'aurora-particles' ||
+          fx.effectId === 'galaxy-particles' ||
+          fx.effectId === 'fire' ||
+          fx.effectId === 'dust-sparkles' ||
+          fx.effectId === 'crystal-glass'),
     );
 
     let pillarCount = 0;
@@ -2280,7 +2307,7 @@ export class NotelooSceneRenderer {
         const entry2D = this.key2DEntries[k]!;
         const keyIdx = entry2D.midi - 21;
         const vel = this.activeKeyVelocities[keyIdx] ?? 0;
-        const baseColor = entry2D.isBlack ? pianoCfg.blackKeyColor : pianoCfg.whiteKeyColor;
+        const baseColorObj = entry2D.isBlack ? this.baseBlackColor : this.baseWhiteColor;
         if (vel > 0.01 && highlight2D) {
           const hand = this.activeKeyHands[keyIdx] === 1 ? 'left' : 'right';
           const activeCol = resolvePressedKeyColor(
@@ -2291,9 +2318,13 @@ export class NotelooSceneRenderer {
             entry2D.isBlack,
           );
           const pressedOpacity = resolvePressedKeyOpacity(pianoCfg, hand, entry2D.isBlack);
-          entry2D.material.color.set(baseColor).lerp(this.tempColor.set(activeCol), pressedOpacity);
-        } else {
-          entry2D.material.color.set(baseColor);
+          entry2D.material.color
+            .copy(baseColorObj)
+            .lerp(this.tempColor.set(activeCol), pressedOpacity);
+          entry2D.isResting = false;
+        } else if (!entry2D.isResting) {
+          entry2D.material.color.copy(baseColorObj);
+          entry2D.isResting = true;
         }
       }
     }
@@ -2304,41 +2335,48 @@ export class NotelooSceneRenderer {
       const prevVel = this.prevKeyVelocities[i]!;
 
       if (!is2D) {
-        const targetPress = vel > 0.01 ? 1 : 0;
-        entry.currentPress += (targetPress - entry.currentPress) * Math.min(1, dt * 26 + 0.15);
-        entry.mesh.rotation.x = computeKeyPressAngle(
-          entry.isBlack,
-          pianoCfg.keyTravelDepth,
-          entry.currentPress,
-        );
-
-        if (vel > 0.01) {
-          entry.lastHand = this.activeKeyHands[i] === 1 ? 'left' : 'right';
-        }
-
-        const baseColor = entry.isBlack ? pianoCfg.blackKeyColor : pianoCfg.whiteKeyColor;
-        if (pianoCfg.keyPressGlow && entry.currentPress > 0.05) {
-          const activeCol = resolvePressedKeyColor(
-            pianoCfg,
-            entry.lastHand,
-            noteCfg.leftHandColor,
-            noteCfg,
+        if (vel > 0.01 || entry.currentPress > 0.001 || !entry.isResting) {
+          const targetPress = vel > 0.01 ? 1 : 0;
+          entry.currentPress += (targetPress - entry.currentPress) * Math.min(1, dt * 26 + 0.15);
+          if (targetPress === 0 && entry.currentPress < 0.002) {
+            entry.currentPress = 0;
+          }
+          entry.mesh.rotation.x = computeKeyPressAngle(
             entry.isBlack,
+            pianoCfg.keyTravelDepth,
+            entry.currentPress,
           );
-          const pressedOpacity = resolvePressedKeyOpacity(
-            pianoCfg,
-            entry.lastHand,
-            entry.isBlack,
-          );
-          entry.material.color
-            .set(baseColor)
-            .lerp(this.tempColor.set(activeCol), entry.currentPress * pressedOpacity);
-          entry.material.emissive.set(activeCol);
-          entry.material.emissiveIntensity =
-            entry.currentPress * pianoCfg.keyGlowIntensity * pressedOpacity;
-        } else {
-          entry.material.color.set(baseColor);
-          entry.material.emissiveIntensity = 0;
+
+          if (vel > 0.01) {
+            entry.lastHand = this.activeKeyHands[i] === 1 ? 'left' : 'right';
+          }
+
+          const baseColorObj = entry.isBlack ? this.baseBlackColor : this.baseWhiteColor;
+          if (pianoCfg.keyPressGlow && entry.currentPress > 0.05) {
+            const activeCol = resolvePressedKeyColor(
+              pianoCfg,
+              entry.lastHand,
+              noteCfg.leftHandColor,
+              noteCfg,
+              entry.isBlack,
+            );
+            const pressedOpacity = resolvePressedKeyOpacity(
+              pianoCfg,
+              entry.lastHand,
+              entry.isBlack,
+            );
+            entry.material.color
+              .copy(baseColorObj)
+              .lerp(this.tempColor.set(activeCol), entry.currentPress * pressedOpacity);
+            entry.material.emissive.set(activeCol);
+            entry.material.emissiveIntensity =
+              entry.currentPress * pianoCfg.keyGlowIntensity * pressedOpacity;
+            entry.isResting = false;
+          } else {
+            entry.material.color.copy(baseColorObj);
+            entry.material.emissiveIntensity = 0;
+            entry.isResting = entry.currentPress === 0;
+          }
         }
       }
 
@@ -2354,16 +2392,18 @@ export class NotelooSceneRenderer {
 
       // Detect rising edge (note onset) to burst particles & ripples
       if (vel > 0.05 && prevVel <= 0.05) {
-        for (const fx of effects) {
-          if (!fx.enabled) continue;
-          if (
-            fx.effectId === 'aurora-particles' ||
-            fx.effectId === 'galaxy-particles' ||
-            fx.effectId === 'fire' ||
-            fx.effectId === 'dust-sparkles' ||
-            fx.effectId === 'crystal-glass'
-          ) {
-            this.fxPool.spawnForKeyPress(fxX, fxY, fxZ, vel, fx, qualityMult);
+        if (hasParticleFx) {
+          for (const fx of effects) {
+            if (!fx.enabled) continue;
+            if (
+              fx.effectId === 'aurora-particles' ||
+              fx.effectId === 'galaxy-particles' ||
+              fx.effectId === 'fire' ||
+              fx.effectId === 'dust-sparkles' ||
+              fx.effectId === 'crystal-glass'
+            ) {
+              this.fxPool.spawnForKeyPress(fxX, fxY, fxZ, vel, fx, qualityMult);
+            }
           }
         }
         if (hasRipples) {
@@ -2415,8 +2455,11 @@ export class NotelooSceneRenderer {
     }
 
     this.pillarMesh.count = pillarCount;
-    this.pillarMesh.instanceMatrix.needsUpdate = true;
-    if (this.pillarMesh.instanceColor) this.pillarMesh.instanceColor.needsUpdate = true;
+    if (pillarCount > 0 || this.prevPillarCount > 0) {
+      this.pillarMesh.instanceMatrix.needsUpdate = true;
+      if (this.pillarMesh.instanceColor) this.pillarMesh.instanceColor.needsUpdate = true;
+    }
+    this.prevPillarCount = pillarCount;
 
     this.lightningLines.visible = Boolean(hasLightning && lightningSegCount > 0);
     if (this.lightningLines.visible) {
@@ -2426,24 +2469,29 @@ export class NotelooSceneRenderer {
     }
 
     // 3. Step Particle Pool & Update Particle InstancedMesh
-    this.fxPool.step(dt);
+    const activePoolCount = this.fxPool.step(dt);
     let activePts = 0;
-    for (let i = 0; i < this.fxPool.capacity; i++) {
-      const pt = this.fxPool.pool[i]!;
-      if (!pt.active) continue;
-      const scale = pt.size * (0.4 + pt.alpha * 0.8);
-      this.dummy.position.set(pt.x, pt.y, is2D ? 0.14 : pt.z);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.setScalar(scale);
-      this.dummy.updateMatrix();
-      this.particleMesh.setMatrixAt(activePts, this.dummy.matrix);
-      this.tempColor.setRGB(pt.r * pt.alpha * 1.4, pt.g * pt.alpha * 1.4, pt.b * pt.alpha * 1.4);
-      this.particleMesh.setColorAt(activePts, this.tempColor);
-      activePts += 1;
+    if (activePoolCount > 0) {
+      for (let i = 0; i < this.fxPool.capacity; i++) {
+        const pt = this.fxPool.pool[i]!;
+        if (!pt.active) continue;
+        const scale = pt.size * (0.4 + pt.alpha * 0.8);
+        this.dummy.position.set(pt.x, pt.y, is2D ? 0.14 : pt.z);
+        this.dummy.rotation.set(0, 0, 0);
+        this.dummy.scale.setScalar(scale);
+        this.dummy.updateMatrix();
+        this.particleMesh.setMatrixAt(activePts, this.dummy.matrix);
+        this.tempColor.setRGB(pt.r * pt.alpha * 1.4, pt.g * pt.alpha * 1.4, pt.b * pt.alpha * 1.4);
+        this.particleMesh.setColorAt(activePts, this.tempColor);
+        activePts += 1;
+      }
     }
     this.particleMesh.count = activePts;
-    this.particleMesh.instanceMatrix.needsUpdate = true;
-    if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    if (activePts > 0 || this.prevParticleCount > 0) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+      if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    }
+    this.prevParticleCount = activePts;
 
     // 4. Step Ripples
     let activeRipples = 0;
@@ -2472,8 +2520,11 @@ export class NotelooSceneRenderer {
       activeRipples += 1;
     }
     this.rippleMesh.count = activeRipples;
-    this.rippleMesh.instanceMatrix.needsUpdate = true;
-    if (this.rippleMesh.instanceColor) this.rippleMesh.instanceColor.needsUpdate = true;
+    if (activeRipples > 0 || this.prevRippleCount > 0) {
+      this.rippleMesh.instanceMatrix.needsUpdate = true;
+      if (this.rippleMesh.instanceColor) this.rippleMesh.instanceColor.needsUpdate = true;
+    }
+    this.prevRippleCount = activeRipples;
 
     if (this.controls && !is2D && !this.keyframeCameraDriving) {
       this.controls.update();

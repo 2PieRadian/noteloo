@@ -37,22 +37,46 @@ export interface MetronomeBeat {
 export function getMidiBpmAtTime(midi: ParsedMidi | null, songTime: number): number {
   if (!midi) return 120;
   const fallback = midi.bpm > 0 ? midi.bpm : 120;
-  if (!midi.tempos || midi.tempos.length === 0) return fallback;
+  const tempos = midi.tempos;
+  if (!tempos || tempos.length === 0) return fallback;
 
-  const sorted = [...midi.tempos]
-    .filter((t) => t.bpm > 0)
-    .sort((a, b) => a.time - b.time);
-  if (sorted.length === 0) return fallback;
-
-  let active = sorted[0]!.bpm;
-  for (const t of sorted) {
+  // Fast zero-allocation path when tempos are already ordered and positive
+  let isOrdered = true;
+  let active = -1;
+  let firstValid = -1;
+  for (let i = 0; i < tempos.length; i++) {
+    const t = tempos[i]!;
+    if (t.bpm <= 0) {
+      isOrdered = false;
+      break;
+    }
+    if (i > 0 && t.time < tempos[i - 1]!.time) {
+      isOrdered = false;
+      break;
+    }
+    if (firstValid < 0) firstValid = t.bpm;
     if (t.time <= songTime + 1e-6) {
       active = t.bpm;
+    } else if (isOrdered) {
+      break;
+    }
+  }
+  if (isOrdered) {
+    return active > 0 ? active : firstValid > 0 ? firstValid : fallback;
+  }
+
+  const sorted = tempos.filter((t) => t.bpm > 0).sort((a, b) => a.time - b.time);
+  if (sorted.length === 0) return fallback;
+
+  let resolved = sorted[0]!.bpm;
+  for (const t of sorted) {
+    if (t.time <= songTime + 1e-6) {
+      resolved = t.bpm;
     } else {
       break;
     }
   }
-  return active;
+  return resolved;
 }
 
 function normalizeMidiTimeSignatures(

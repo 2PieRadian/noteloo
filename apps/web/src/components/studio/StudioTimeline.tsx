@@ -64,11 +64,11 @@ function formatTimecode(sec: number): string {
 
 export function StudioTimeline({
   audioEngine,
-  currentSecDisplay,
+  timeUiListenerRef,
   onSeek,
 }: {
   audioEngine: PianoAudioEngine;
-  currentSecDisplay: number;
+  timeUiListenerRef: React.MutableRefObject<((sec: number) => void) | null>;
   onSeek: (sec: number) => void;
 }): React.JSX.Element {
   const project = useStudioStore((s) => s.project);
@@ -110,12 +110,17 @@ export function StudioTimeline({
   }, [project?.keyframes]);
 
   const duration = Math.max(10, project?.duration ?? 10);
-  const clampedSec = Math.min(duration, Math.max(0, currentSecDisplay));
 
   const seekBarRef = useRef<HTMLDivElement>(null);
+  const seekTrackRef = useRef<HTMLDivElement>(null);
+  const seekFillRef = useRef<HTMLDivElement>(null);
+  const seekThumbRef = useRef<HTMLDivElement>(null);
+  const timecodeElRef = useRef<HTMLSpanElement>(null);
+  const playheadNeedleRef = useRef<HTMLDivElement>(null);
   const rulerTrackRef = useRef<HTMLDivElement>(null);
-  const currentTimeRef = useRef(clampedSec);
-  currentTimeRef.current = clampedSec;
+  const currentTimeRef = useRef(0);
+  const midiRef = useRef(project?.midi ?? null);
+  midiRef.current = project?.midi ?? null;
 
   const [hoverPreview, setHoverPreview] = useState<{ sec: number; pct: number } | null>(null);
   const [tempoOpen, setTempoOpen] = useState(false);
@@ -132,14 +137,64 @@ export function StudioTimeline({
     Math.min(loopMax, (project?.loopEnd ?? 0) > (project?.loopStart ?? 0) ? (project?.loopEnd ?? loopMax) : loopMax),
   );
 
-  const midiBpmAtPlayhead = useMemo(
-    () => getMidiBpmAtTime(project?.midi ?? null, clampedSec),
-    [project?.midi, clampedSec],
+  const [midiBpmAtPlayhead, setMidiBpmAtPlayhead] = useState(() =>
+    getMidiBpmAtTime(project?.midi ?? null, 0),
   );
-  const [tsNumerator, tsDenominator] = useMemo(
-    () => getMidiTimeSignatureAtTime(project?.midi ?? null, clampedSec),
-    [project?.midi, clampedSec],
+  const [[tsNumerator, tsDenominator], setActiveTimeSig] = useState<[number, number]>(() =>
+    getMidiTimeSignatureAtTime(project?.midi ?? null, 0),
   );
+  const activeBpmRef = useRef(midiBpmAtPlayhead);
+  const activeTsRef = useRef<[number, number]>([tsNumerator, tsDenominator]);
+
+  const syncPlayheadDom = useCallback(
+    (sec: number) => {
+      const clamped = Math.min(duration, Math.max(0, sec));
+      currentTimeRef.current = clamped;
+      const pct = Math.min(100, Math.max(0, (clamped / duration) * 100));
+      const thumbPos = `calc(${pct}% + ${(0.5 - pct / 100) * 14}px)`;
+
+      if (timecodeElRef.current) {
+        timecodeElRef.current.textContent = formatTimecode(clamped);
+      }
+      if (playheadNeedleRef.current) {
+        playheadNeedleRef.current.style.left = `${pct}%`;
+      }
+      if (seekFillRef.current) {
+        seekFillRef.current.style.width = thumbPos;
+      }
+      if (seekThumbRef.current) {
+        seekThumbRef.current.style.left = thumbPos;
+      }
+      if (seekTrackRef.current) {
+        seekTrackRef.current.setAttribute('aria-valuenow', String(Number(clamped.toFixed(2))));
+      }
+
+      const nextBpm = getMidiBpmAtTime(midiRef.current, clamped);
+      if (Math.abs(nextBpm - activeBpmRef.current) > 1e-4) {
+        activeBpmRef.current = nextBpm;
+        setMidiBpmAtPlayhead(nextBpm);
+      }
+      const [nextNum, nextDen] = getMidiTimeSignatureAtTime(midiRef.current, clamped);
+      if (nextNum !== activeTsRef.current[0] || nextDen !== activeTsRef.current[1]) {
+        activeTsRef.current = [nextNum, nextDen];
+        setActiveTimeSig([nextNum, nextDen]);
+      }
+    },
+    [duration],
+  );
+
+  useEffect(() => {
+    timeUiListenerRef.current = syncPlayheadDom;
+    return () => {
+      if (timeUiListenerRef.current === syncPlayheadDom) {
+        timeUiListenerRef.current = null;
+      }
+    };
+  }, [syncPlayheadDom, timeUiListenerRef]);
+
+  useEffect(() => {
+    syncPlayheadDom(useStudioStore.getState().playheadSec);
+  }, [syncPlayheadDom, project?.id, project?.midi, bottomPanelOpen]);
   const timeSignatureLabel = `${tsNumerator}/${tsDenominator}`;
   const playbackRate = project?.scene.audio.playbackRate ?? 1;
   const effectiveBpmExact = Math.max(1, midiBpmAtPlayhead * playbackRate);
@@ -180,11 +235,11 @@ export function StudioTimeline({
   const seekTo = useCallback(
     (sec: number) => {
       const clamped = Math.min(duration, Math.max(0, sec));
-      currentTimeRef.current = clamped;
+      syncPlayheadDom(clamped);
       onSeek(clamped);
       setPlayheadSec(clamped);
     },
-    [duration, onSeek, setPlayheadSec],
+    [duration, onSeek, setPlayheadSec, syncPlayheadDom],
   );
 
   const getAnchorSec = useCallback(() => {
@@ -273,10 +328,31 @@ export function StudioTimeline({
 
   if (!project) return <div />;
 
-  const playheadPct = Math.min(100, Math.max(0, (clampedSec / duration) * 100));
+  const initialClamped = Math.min(duration, Math.max(0, currentTimeRef.current));
+  const playheadPct = Math.min(100, Math.max(0, (initialClamped / duration) * 100));
   const loopStartPct = Math.min(100, Math.max(0, (loopStart / duration) * 100));
   const loopEndPct = Math.min(100, Math.max(loopStartPct, (loopEnd / duration) * 100));
   const isCustomLoopRange = loopStart > 0.05 || loopEnd < loopMax - 0.05;
+
+  const startDragSeekbar = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const updateFromClientX = (clientX: number) => {
+      const el = seekTrackRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const usableW = Math.max(1, rect.width - 14);
+      const ratio = Math.min(1, Math.max(0, (clientX - (rect.left + 7)) / usableW));
+      seekTo(Number((ratio * duration).toFixed(2)));
+    };
+    updateFromClientX(e.clientX);
+    const onMove = (ev: PointerEvent) => updateFromClientX(ev.clientX);
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const startDragLoopMarker = (which: 'A' | 'B', e: React.PointerEvent) => {
     e.stopPropagation();
@@ -319,10 +395,11 @@ export function StudioTimeline({
       });
       audioEngine.setActiveNotes(idx.audioNotes);
       await audioEngine.ensureStarted(project.scene.audio);
-      let startAt = currentSecDisplay >= duration ? 0 : currentSecDisplay;
+      let startAt = currentTimeRef.current >= duration ? 0 : currentTimeRef.current;
       if (project.loopEnabled && loopEnd > loopStart) {
         if (startAt < loopStart || startAt >= loopEnd) {
           startAt = loopStart;
+          syncPlayheadDom(startAt);
           onSeek(startAt);
           setPlayheadSec(startAt);
         }
@@ -334,6 +411,7 @@ export function StudioTimeline({
 
   const handleStop = () => {
     audioEngine.pausePlayback();
+    syncPlayheadDom(0);
     onSeek(0);
     setPlayheadSec(0);
     setPlaying(false);
@@ -348,15 +426,17 @@ export function StudioTimeline({
   const handleSeekBarMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
-    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    setHoverPreview({ sec: ratio * duration, pct: ratio * 100 });
+    const usableW = Math.max(1, rect.width - 14);
+    const ratio = Math.min(1, Math.max(0, (e.clientX - (rect.left + 7)) / usableW));
+    const visualPct = Math.min(100, Math.max(0, ((e.clientX - rect.left) / rect.width) * 100));
+    setHoverPreview({ sec: ratio * duration, pct: visualPct });
   };
 
   const handleAddCameraKeyframe = () => {
     const anchorSec = Number(
       Math.min(
         duration,
-        Math.max(0, isPlaying ? currentSecDisplay : useStudioStore.getState().playheadSec),
+        Math.max(0, isPlaying ? currentTimeRef.current : useStudioStore.getState().playheadSec),
       ).toFixed(2),
     );
     const pose = liveCameraPose ?? {
@@ -413,8 +493,8 @@ export function StudioTimeline({
             <Button size="icon-sm" variant="ghost" onClick={handleStop} aria-label="Stop">
               <Square className="h-3 w-3" />
             </Button>
-            <span className="ml-2 font-mono text-xs text-[#E4E4E7]">
-              {formatTimecode(clampedSec)}
+            <span ref={timecodeElRef} className="ml-2 font-mono text-xs text-[#E4E4E7]">
+              {formatTimecode(initialClamped)}
             </span>
             <span className="font-mono text-xs text-[#A1A1AA]">/ {formatTimecode(duration)}</span>
           </div>
@@ -472,19 +552,46 @@ export function StudioTimeline({
               }}
             />
           )}
-          <Slider
-            value={[clampedSec]}
-            min={0}
-            max={duration}
-            step={0.01}
-            onValueChange={([val]) => {
-              if (typeof val === 'number') {
-                seekTo(val);
+          <div
+            ref={seekTrackRef}
+            role="slider"
+            tabIndex={0}
+            aria-label="Seek MIDI playback"
+            aria-valuemin={0}
+            aria-valuemax={duration}
+            aria-valuenow={Number(initialClamped.toFixed(2))}
+            onPointerDown={startDragSeekbar}
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 0.25 : 1;
+              if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                seekTo(currentTimeRef.current + step);
+              } else if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                seekTo(currentTimeRef.current - step);
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                seekTo(0);
+              } else if (e.key === 'End') {
+                e.preventDefault();
+                seekTo(duration);
               }
             }}
-            aria-label="Seek MIDI playback"
-            className="cursor-pointer"
-          />
+            className="relative flex w-full cursor-pointer touch-none select-none items-center py-1.5"
+          >
+            <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[#292933]">
+              <div
+                ref={seekFillRef}
+                className="absolute inset-y-0 left-0 bg-[#8B5CF6]"
+                style={{ width: `calc(${playheadPct}% + ${(0.5 - playheadPct / 100) * 14}px)` }}
+              />
+            </div>
+            <div
+              ref={seekThumbRef}
+              className="pointer-events-none absolute top-1/2 z-20 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#8B5CF6] bg-[#E4E4E7] shadow"
+              style={{ left: `calc(${playheadPct}% + ${(0.5 - playheadPct / 100) * 14}px)` }}
+            />
+          </div>
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -1046,6 +1153,7 @@ export function StudioTimeline({
               className="pointer-events-none absolute bottom-0 top-0 left-36 right-0"
             >
               <div
+                ref={playheadNeedleRef}
                 className="absolute bottom-0 top-0 w-0.5 bg-[#22D3EE] shadow-[0_0_8px_#22D3EE]"
                 style={{ left: `${playheadPct}%` }}
               />

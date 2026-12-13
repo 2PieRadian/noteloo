@@ -51,15 +51,34 @@ export function evaluateKeyframesAtTime(
 
   const grouped = new Map<string, Keyframe[]>();
   for (const kf of keyframes) {
-    const arr = grouped.get(kf.property) ?? [];
+    let arr = grouped.get(kf.property);
+    if (!arr) {
+      arr = [];
+      grouped.set(kf.property, arr);
+    }
     arr.push(kf);
-    grouped.set(kf.property, arr);
   }
 
-  const next = structuredClone(baseScene);
+  const next: StudioSceneConfig = {
+    ...baseScene,
+    camera: { ...baseScene.camera },
+    lighting: { ...baseScene.lighting },
+    notes: { ...baseScene.notes },
+    piano: { ...baseScene.piano },
+    environment: { ...baseScene.environment },
+  };
 
   for (const [prop, list] of grouped.entries()) {
-    list.sort((a, b) => a.time - b.time);
+    if (list.length > 1) {
+      let alreadySorted = true;
+      for (let i = 1; i < list.length; i++) {
+        if (list[i]!.time < list[i - 1]!.time) {
+          alreadySorted = false;
+          break;
+        }
+      }
+      if (!alreadySorted) list.sort((a, b) => a.time - b.time);
+    }
     let resolved: Keyframe['value'];
     if (time <= list[0]!.time) {
       resolved = list[0]!.value;

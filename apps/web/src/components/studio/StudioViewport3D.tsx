@@ -310,7 +310,10 @@ export function StudioViewport3D({
       fpsAccum += dt;
       frameCount += 1;
 
-      if (Math.abs(songTimeRef.current - lastUiReportedTime) >= 0.01) {
+      if (
+        Math.abs(songTimeRef.current - lastUiReportedTime) >= 0.004 ||
+        (isPlayingRef.current && songTimeRef.current !== lastUiReportedTime)
+      ) {
         lastUiReportedTime = songTimeRef.current;
         onTimeUiTick?.(songTimeRef.current);
       }
