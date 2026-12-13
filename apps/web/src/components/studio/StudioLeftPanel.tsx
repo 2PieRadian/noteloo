@@ -34,7 +34,6 @@ import {
   Image as ImageIcon,
   Music,
   Plus,
-  Sparkles,
   Trash2,
   Upload,
   Volume2,
@@ -582,13 +581,12 @@ export function StudioLeftPanel(): React.JSX.Element {
                 <Button
                   size="sm"
                   variant="secondary"
-                  className="w-full gap-1.5"
+                  className="w-full"
                   onClick={() => {
                     applyFullScene(preset.scene);
                     notifyToast(`Applied ${preset.name}`, { variant: 'success' });
                   }}
                 >
-                  <Sparkles className="h-3 w-3 text-[#22D3EE]" />
                   Apply Look
                 </Button>
               </div>

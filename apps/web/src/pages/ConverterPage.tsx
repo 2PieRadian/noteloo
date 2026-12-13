@@ -9,7 +9,6 @@ import {
   type ParsedMidi,
 } from '@noteloo/shared';
 import {
-  Badge,
   Button,
   Select,
   SelectContent,
@@ -18,7 +17,7 @@ import {
   SelectValue,
   cn,
 } from '@noteloo/ui';
-import { FileAudio, FolderOpen, Piano, Sparkles, Upload } from 'lucide-react';
+import { FileAudio, FolderOpen, Piano, Upload } from 'lucide-react';
 import { MidiAudioConverterPanel } from '../components/converter/MidiAudioConverterPanel.js';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
@@ -116,7 +115,7 @@ export function ConverterPage(): React.JSX.Element {
   const projectsWithMidi = (projectsQuery.data ?? []).filter((p) => p.noteCount > 0);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 p-6">
+    <div className="mx-auto max-w-6xl space-y-4 p-6">
       <input
         ref={fileInputRef}
         type="file"
@@ -129,33 +128,7 @@ export function ConverterPage(): React.JSX.Element {
         }}
       />
 
-      {/* Hero Header */}
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#292933] bg-gradient-to-br from-[#121216] via-[#121216] to-[#1C1C23] p-6 md:flex-row md:items-center">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <Badge variant="cyan" className="gap-1">
-              <Sparkles className="h-3 w-3" />
-              Lossless &amp; Studio Audio Engine
-            </Badge>
-            <Badge variant="default">FLAC • WAV • MP3 • AAC</Badge>
-          </div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#E4E4E7]">
-            MIDI to Studio Piano Audio Converter
-          </h1>
-          <p className="max-w-2xl text-xs text-[#A1A1AA]">
-            Convert any `.mid` / `.midi` file into Lossless FLAC (16/24-bit), uncompressed WAV, MP3,
-            or AAC — faithfully rendering note timings, key velocities, sustain/sostenuto/soft
-            pedals, and volume expression curves through Yamaha C5 studio piano acoustics.
-          </p>
-        </div>
-
-        <Button onClick={() => fileInputRef.current?.click()} className="gap-2 shrink-0">
-          <Upload className="h-4 w-4" />
-          Upload .mid / .midi
-        </Button>
-      </div>
-
-      {/* Dropzone & Source Selectors */}
+      {/* Compact Header & MIDI Source Bar */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -169,31 +142,37 @@ export function ConverterPage(): React.JSX.Element {
           if (file) void handleMidiFile(file);
         }}
         className={cn(
-          'flex flex-col gap-4 rounded-xl border-2 border-dashed p-4 transition-colors md:flex-row md:items-center md:justify-between',
+          'flex flex-col gap-4 rounded-xl border p-4 transition-colors lg:flex-row lg:items-center lg:justify-between',
           isDragging
-            ? 'border-[#8B5CF6] bg-[#8B5CF6]/10'
-            : 'border-[#292933] bg-[#121216]/60',
+            ? 'border-dashed border-[#8B5CF6] bg-[#8B5CF6]/10'
+            : 'border-[#292933] bg-[#121216]',
         )}
       >
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#8B5CF6]/15 border border-[#8B5CF6]/35 text-[#C4B5FD]">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#8B5CF6]/35 bg-[#8B5CF6]/15 text-[#C4B5FD]">
             <FileAudio className="h-5 w-5" />
           </div>
-          <div>
-            <p className="text-xs font-medium text-[#E4E4E7]">
-              Drag &amp; drop a `.mid` or `.midi` file here, or pick a source
-            </p>
-            <p className="text-[11px] text-[#A1A1AA]">
-              100% client-side conversion — zero upload wait, full privacy, studio-grade rendering.
+          <div className="min-w-0">
+            <h1 className="font-display text-lg font-semibold tracking-tight text-[#E4E4E7]">
+              MIDI to Audio
+            </h1>
+            <p className="text-xs text-[#A1A1AA]">
+              Drop a `.mid` / `.midi` file or pick a source — rendered locally to FLAC, WAV, MP3,
+              AAC, or OGG.
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button onClick={() => fileInputRef.current?.click()} size="sm" className="h-9 gap-1.5">
+            <Upload className="h-3.5 w-3.5" />
+            Upload MIDI
+          </Button>
+
           <Select onValueChange={handleLoadDemo}>
-            <SelectTrigger className="w-52 h-9 text-xs">
+            <SelectTrigger className="w-44 h-9 text-xs">
               <Piano className="mr-1.5 h-3.5 w-3.5 text-[#8B5CF6]" />
-              <SelectValue placeholder="Built-in Demo MIDI..." />
+              <SelectValue placeholder="Demo MIDI..." />
             </SelectTrigger>
             <SelectContent>
               {DEMO_MIDI_CATALOG.map((d) => (
@@ -206,9 +185,9 @@ export function ConverterPage(): React.JSX.Element {
 
           {projectsWithMidi.length > 0 && (
             <Select onValueChange={(id) => void handleLoadProjectMidi(id)}>
-              <SelectTrigger className="w-52 h-9 text-xs">
+              <SelectTrigger className="w-44 h-9 text-xs">
                 <FolderOpen className="mr-1.5 h-3.5 w-3.5 text-[#22D3EE]" />
-                <SelectValue placeholder="From Studio Project..." />
+                <SelectValue placeholder="Studio Project..." />
               </SelectTrigger>
               <SelectContent>
                 {projectsWithMidi.map((p) => (

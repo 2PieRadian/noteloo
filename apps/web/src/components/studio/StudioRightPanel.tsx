@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStudioStore } from '@noteloo/editor-core';
 import {
+  isAutoSustainHoldActive,
   resolveKeyBorderRadii,
   type AudioEngineConfig,
   type EffectDirection,
@@ -589,10 +590,10 @@ export function StudioRightPanel(): React.JSX.Element {
                         <SelectItem value="always">Always Sustained</SelectItem>
                         <SelectItem value="off">Off</SelectItem>
                       </SelectRow>
-                      {(scene.audio.sustainMode ?? 'auto') !== 'off' && (
+                      {isAutoSustainHoldActive(scene.audio.sustainMode, project.midi) && (
                         <SliderRow
                           label="Sustain Hold"
-                          tooltip="Controls how strongly notes continue ringing while the sustain pedal is held down."
+                          tooltip="Extra hold duration added to notes when using Always Sustained, or Auto on MIDI files without CC 64 pedal data."
                           value={Math.round((scene.audio.sustainAmount ?? 0.65) * 100)}
                           min={0}
                           max={100}

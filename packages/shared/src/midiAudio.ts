@@ -204,6 +204,31 @@ export function buildTrackGainAutomation(
 }
 
 /**
+ * Returns true if the parsed MIDI contains any CC 64 sustain pedal events.
+ */
+export function hasMidiSustainPedalData(midi: ParsedMidi | null | undefined): boolean {
+  if (!midi) return false;
+  return midi.tracks.some(
+    (t) =>
+      (t.sustainEvents?.length ?? 0) > 0 ||
+      (t.controlEvents?.some((e) => e.number === 64) ?? false),
+  );
+}
+
+/**
+ * Returns true when auto-generated sustain hold (`sustainAmount`) applies for the given mode and MIDI.
+ */
+export function isAutoSustainHoldActive(
+  sustainMode: SustainMode | undefined,
+  midi: ParsedMidi | null | undefined,
+): boolean {
+  const mode = sustainMode ?? 'auto';
+  if (mode === 'always') return true;
+  if (mode === 'auto') return !hasMidiSustainPedalData(midi);
+  return false;
+}
+
+/**
  * Resolves audible MIDI notes with sustained audio durations derived from CC 64
  * sustain pedal events, CC 66 sostenuto pedal, CC 67 soft pedal (Una Corda),
  * CC 7/11 expression, and optional smart/always sustain, keeping `note.duration`
@@ -217,14 +242,10 @@ export function resolveSustainedAudioNotes(
 
   const sustainMode: SustainMode = options?.sustainMode ?? 'auto';
   const sustainAmount = Math.min(1, Math.max(0, options?.sustainAmount ?? 0.65));
+  const applyAutoHold = isAutoSustainHoldActive(sustainMode, midi);
 
   const hasSolo = midi.tracks.some((t) => t.solo);
   const audibleTracks = midi.tracks.filter((t) => t.visible && !t.muted && (!hasSolo || t.solo));
-  const hasAnyMidiSustain = midi.tracks.some(
-    (t) =>
-      (t.sustainEvents?.length ?? 0) > 0 ||
-      (t.controlEvents?.some((e) => e.number === 64) ?? false),
-  );
   const result: AudioPlayableNote[] = [];
 
   for (const track of audibleTracks) {
@@ -260,7 +281,7 @@ export function resolveSustainedAudioNotes(
       return { softPedal, expressionGain, panOffset };
     };
 
-    if (sustainMode === 'off' || sustainAmount <= 0) {
+    if (sustainMode === 'off') {
       for (const n of sortedNotes) {
         const meta = resolveExpressionMeta(n.time);
         result.push({
@@ -286,9 +307,6 @@ export function resolveSustainedAudioNotes(
       sustainMode === 'midi' || sustainMode === 'auto' || sustainMode === 'always'
         ? buildPedalIntervals(sostenutoEvents, fallbackEnd, SOSTENUTO_PEDAL_THRESHOLD)
         : [];
-
-    const applyAutoHold =
-      sustainMode === 'always' || (sustainMode === 'auto' && !hasAnyMidiSustain);
 
     const lastSeenTimeByMidi = new Float64Array(128).fill(Infinity);
     const nextGreaterTimeByMidi = new Float64Array(128).fill(Infinity);

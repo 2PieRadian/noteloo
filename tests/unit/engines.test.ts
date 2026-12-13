@@ -12,6 +12,8 @@ import {
   buildDemoMidiBytes,
   buildTrackGainAutomation,
   computeMidiAcousticEndTime,
+  hasMidiSustainPedalData,
+  isAutoSustainHoldActive,
   repairMidiTextEncoding,
   resolveKeyBorderRadii,
   resolveSolidNoteColor,
@@ -544,6 +546,28 @@ describe('Live Web MIDI Input & Sustain Pedal', () => {
     expect(shared[0]?.audioDuration).toBeCloseTo(1.0, 4); // C3 at 0.0 -> next C3 at 1.0
     expect(shared[1]?.audioDuration).toBeCloseTo(2.3, 4); // C5 at 0.2 -> pedal up at 2.5
     expect(shared[2]?.audioDuration).toBeCloseTo(1.5, 4); // C3 at 1.0 -> pedal up at 2.5
+
+    // sustainAmount = 0 must not disable MIDI CC 64 sustain in midi or auto modes
+    expect(
+      resolveSustainedAudioNotes(crossChannelMidi, { sustainMode: 'midi', sustainAmount: 0 }).map(
+        (n) => n.audioDuration,
+      ),
+    ).toEqual(shared.map((n) => n.audioDuration));
+    expect(
+      resolveSustainedAudioNotes(crossChannelMidi, { sustainMode: 'auto', sustainAmount: 0 }).map(
+        (n) => n.audioDuration,
+      ),
+    ).toEqual(shared.map((n) => n.audioDuration));
+
+    // Helper checks for pedal presence and auto-hold UI visibility
+    expect(hasMidiSustainPedalData(noPedalMidi)).toBe(false);
+    expect(hasMidiSustainPedalData(crossChannelMidi)).toBe(true);
+    expect(isAutoSustainHoldActive('auto', noPedalMidi)).toBe(true);
+    expect(isAutoSustainHoldActive('auto', crossChannelMidi)).toBe(false);
+    expect(isAutoSustainHoldActive('midi', noPedalMidi)).toBe(false);
+    expect(isAutoSustainHoldActive('midi', crossChannelMidi)).toBe(false);
+    expect(isAutoSustainHoldActive('always', crossChannelMidi)).toBe(true);
+    expect(isAutoSustainHoldActive('off', noPedalMidi)).toBe(false);
   });
 });
 
