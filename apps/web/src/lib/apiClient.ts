@@ -1,7 +1,11 @@
 import type {
+  AudioEngineConfig,
   EffectPreset,
   ExportJobRecord,
   ExportSettings,
+  LiveRecording,
+  ParsedMidi,
+  PianoModelType,
   ProjectDocument,
   ProjectSummary,
   UserSettings,
@@ -98,6 +102,46 @@ export function createApiClient(getToken: () => Promise<string | null>) {
       apiRequest<{ deletedCount: number }>('/api/projects/bulk-delete', getToken, {
         method: 'POST',
         body: JSON.stringify(payload),
+      }),
+
+    listLiveRecordings: async () =>
+      (await apiRequest<{ recordings: LiveRecording[] }>('/api/live-recordings', getToken))
+        .recordings,
+
+    getLiveRecording: async (id: string) =>
+      (await apiRequest<{ recording: LiveRecording }>(`/api/live-recordings/${id}`, getToken))
+        .recording,
+
+    createLiveRecording: async (payload: {
+      title?: string;
+      duration?: number;
+      midi: ParsedMidi;
+      pianoModel?: PianoModelType;
+      audioPreset?: AudioEngineConfig['preset'];
+    }) =>
+      (
+        await apiRequest<{ recording: LiveRecording }>('/api/live-recordings', getToken, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        })
+      ).recording,
+
+    updateLiveRecording: async (
+      id: string,
+      patch: Partial<
+        Pick<LiveRecording, 'title' | 'duration' | 'midi' | 'pianoModel' | 'audioPreset'>
+      >,
+    ) =>
+      (
+        await apiRequest<{ recording: LiveRecording }>(`/api/live-recordings/${id}`, getToken, {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        })
+      ).recording,
+
+    deleteLiveRecording: async (id: string) =>
+      apiRequest<{ deleted: boolean }>(`/api/live-recordings/${id}`, getToken, {
+        method: 'DELETE',
       }),
 
     listVisualizerPresets: async () =>

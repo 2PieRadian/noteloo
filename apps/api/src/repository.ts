@@ -3,9 +3,13 @@ import {
   DEFAULT_EXPORT_SETTINGS,
   DEFAULT_SCENE_CONFIG,
   EFFECT_CATALOG,
+  type AudioEngineConfig,
   type EffectPreset,
   type ExportJobRecord,
   type ExportSettings,
+  type LiveRecording,
+  type ParsedMidi,
+  type PianoModelType,
   type ProjectDocument,
   type ProjectSummary,
   type UserSettings,
@@ -15,13 +19,14 @@ import {
   createDatabaseClient,
   effectPresets,
   exportJobs,
+  liveRecordings,
   projects,
   userSettings,
   users,
   visualizerPresets,
   type DrizzleDb,
 } from '@noteloo/database';
-import { and, desc, eq, inArray, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -29,6 +34,7 @@ import { resolve } from 'node:path';
 interface LocalDbSnapshot {
   users: Record<string, { id: string; email: string; displayName: string; handle: string; avatarUrl: string | null }>;
   projects: ProjectDocument[];
+  liveRecordings?: LiveRecording[];
   visualizerPresets: VisualizerPreset[];
   effectPresets: EffectPreset[];
   exportJobs: ExportJobRecord[];
@@ -58,6 +64,24 @@ export interface DataRepository {
   deleteProject(userId: string, projectId: string): Promise<boolean>;
   deleteProjects(userId: string, projectIds: string[]): Promise<number>;
   deleteAllProjects(userId: string): Promise<number>;
+  listLiveRecordings(userId: string): Promise<LiveRecording[]>;
+  getLiveRecording(userId: string, recordingId: string): Promise<LiveRecording | null>;
+  createLiveRecording(
+    userId: string,
+    input: {
+      title?: string;
+      duration?: number;
+      midi: ParsedMidi;
+      pianoModel?: PianoModelType;
+      audioPreset?: AudioEngineConfig['preset'];
+    },
+  ): Promise<LiveRecording>;
+  updateLiveRecording(
+    userId: string,
+    recordingId: string,
+    patch: Partial<Pick<LiveRecording, 'title' | 'duration' | 'midi' | 'pianoModel' | 'audioPreset'>>,
+  ): Promise<LiveRecording | null>;
+  deleteLiveRecording(userId: string, recordingId: string): Promise<boolean>;
   listVisualizerPresets(userId: string): Promise<VisualizerPreset[]>;
   createVisualizerPreset(
     userId: string,
@@ -139,6 +163,7 @@ class LocalFileRepository implements DataRepository {
     if (existsSync(this.filePath)) {
       try {
         this.snapshot = JSON.parse(readFileSync(this.filePath, 'utf8')) as LocalDbSnapshot;
+        this.snapshot.liveRecordings ??= [];
       } catch {
         this.snapshot = this.createInitialSnapshot();
       }
@@ -152,6 +177,7 @@ class LocalFileRepository implements DataRepository {
     return {
       users: {},
       projects: [],
+      liveRecordings: [],
       visualizerPresets: BUILTIN_PRESETS.map((p) => ({ ...p })),
       effectPresets: EFFECT_CATALOG.slice(0, 4).map((fx, idx) => ({
         id: `fx-preset-${idx + 1}`,
@@ -316,6 +342,82 @@ class LocalFileRepository implements DataRepository {
     const deletedCount = before - this.snapshot.projects.length;
     if (deletedCount > 0) this.persist();
     return deletedCount;
+  }
+
+  async listLiveRecordings(userId: string): Promise<LiveRecording[]> {
+    const list = this.snapshot.liveRecordings ?? [];
+    return list
+      .filter((r) => r.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async getLiveRecording(userId: string, recordingId: string): Promise<LiveRecording | null> {
+    const list = this.snapshot.liveRecordings ?? [];
+    return list.find((r) => r.id === recordingId && r.userId === userId) ?? null;
+  }
+
+  async createLiveRecording(
+    userId: string,
+    input: {
+      title?: string;
+      duration?: number;
+      midi: ParsedMidi;
+      pianoModel?: PianoModelType;
+      audioPreset?: AudioEngineConfig['preset'];
+    },
+  ): Promise<LiveRecording> {
+    const now = new Date().toISOString();
+    const rec: LiveRecording = {
+      id: randomUUID(),
+      userId,
+      title: input.title?.trim() || input.midi.name || 'Live Recording',
+      duration: Math.max(1, Math.round(input.duration ?? input.midi.duration)),
+      midi: input.midi,
+      pianoModel: input.pianoModel ?? 'concert-grand',
+      audioPreset: input.audioPreset ?? 'salamander',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.snapshot.liveRecordings ??= [];
+    this.snapshot.liveRecordings.unshift(rec);
+    this.persist();
+    return rec;
+  }
+
+  async updateLiveRecording(
+    userId: string,
+    recordingId: string,
+    patch: Partial<Pick<LiveRecording, 'title' | 'duration' | 'midi' | 'pianoModel' | 'audioPreset'>>,
+  ): Promise<LiveRecording | null> {
+    this.snapshot.liveRecordings ??= [];
+    const idx = this.snapshot.liveRecordings.findIndex(
+      (r) => r.id === recordingId && r.userId === userId,
+    );
+    if (idx === -1) return null;
+    const current = this.snapshot.liveRecordings[idx]!;
+    const updated: LiveRecording = {
+      ...current,
+      ...patch,
+      title: patch.title !== undefined ? patch.title.trim() || current.title : current.title,
+      id: current.id,
+      userId: current.userId,
+      createdAt: current.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
+    this.snapshot.liveRecordings[idx] = updated;
+    this.persist();
+    return updated;
+  }
+
+  async deleteLiveRecording(userId: string, recordingId: string): Promise<boolean> {
+    this.snapshot.liveRecordings ??= [];
+    const before = this.snapshot.liveRecordings.length;
+    this.snapshot.liveRecordings = this.snapshot.liveRecordings.filter(
+      (r) => !(r.id === recordingId && r.userId === userId),
+    );
+    const deleted = this.snapshot.liveRecordings.length < before;
+    if (deleted) this.persist();
+    return deleted;
   }
 
   async listVisualizerPresets(userId: string): Promise<VisualizerPreset[]> {
@@ -636,6 +738,122 @@ class PostgresRepository implements DataRepository {
       .where(eq(projects.userId, userId))
       .returning({ id: projects.id });
     return deleted.length;
+  }
+
+  private liveRecordingsTableReady: Promise<void> | null = null;
+
+  private ensureLiveRecordingsTable(): Promise<void> {
+    if (!this.liveRecordingsTableReady) {
+      this.liveRecordingsTableReady = this.db
+        .execute(sql`
+          CREATE TABLE IF NOT EXISTS live_recordings (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title text NOT NULL,
+            duration integer NOT NULL DEFAULT 0,
+            midi jsonb NOT NULL,
+            piano_model text NOT NULL DEFAULT 'concert-grand',
+            audio_preset text NOT NULL DEFAULT 'salamander',
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now()
+          )
+        `)
+        .then(() => undefined)
+        .catch((err) => {
+          this.liveRecordingsTableReady = null;
+          throw err;
+        });
+    }
+    return this.liveRecordingsTableReady;
+  }
+
+  private mapLiveRecordingRow(row: typeof liveRecordings.$inferSelect): LiveRecording {
+    return {
+      id: row.id,
+      userId: row.userId,
+      title: row.title,
+      duration: row.duration,
+      midi: row.midi,
+      pianoModel: row.pianoModel as PianoModelType,
+      audioPreset: row.audioPreset as AudioEngineConfig['preset'],
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  }
+
+  async listLiveRecordings(userId: string): Promise<LiveRecording[]> {
+    await this.ensureLiveRecordingsTable();
+    const rows = await this.db
+      .select()
+      .from(liveRecordings)
+      .where(eq(liveRecordings.userId, userId))
+      .orderBy(desc(liveRecordings.createdAt));
+    return rows.map((r) => this.mapLiveRecordingRow(r));
+  }
+
+  async getLiveRecording(userId: string, recordingId: string): Promise<LiveRecording | null> {
+    await this.ensureLiveRecordingsTable();
+    const rows = await this.db
+      .select()
+      .from(liveRecordings)
+      .where(and(eq(liveRecordings.id, recordingId), eq(liveRecordings.userId, userId)))
+      .limit(1);
+    return rows[0] ? this.mapLiveRecordingRow(rows[0]) : null;
+  }
+
+  async createLiveRecording(
+    userId: string,
+    input: {
+      title?: string;
+      duration?: number;
+      midi: ParsedMidi;
+      pianoModel?: PianoModelType;
+      audioPreset?: AudioEngineConfig['preset'];
+    },
+  ): Promise<LiveRecording> {
+    await this.ensureLiveRecordingsTable();
+    const [row] = await this.db
+      .insert(liveRecordings)
+      .values({
+        userId,
+        title: input.title?.trim() || input.midi.name || 'Live Recording',
+        duration: Math.max(1, Math.round(input.duration ?? input.midi.duration)),
+        midi: input.midi,
+        pianoModel: input.pianoModel ?? 'concert-grand',
+        audioPreset: input.audioPreset ?? 'salamander',
+      })
+      .returning();
+    return this.mapLiveRecordingRow(row!);
+  }
+
+  async updateLiveRecording(
+    userId: string,
+    recordingId: string,
+    patch: Partial<Pick<LiveRecording, 'title' | 'duration' | 'midi' | 'pianoModel' | 'audioPreset'>>,
+  ): Promise<LiveRecording | null> {
+    await this.ensureLiveRecordingsTable();
+    const [row] = await this.db
+      .update(liveRecordings)
+      .set({
+        ...(patch.title !== undefined ? { title: patch.title.trim() } : {}),
+        ...(patch.duration !== undefined ? { duration: Math.max(1, Math.round(patch.duration)) } : {}),
+        ...(patch.midi !== undefined ? { midi: patch.midi } : {}),
+        ...(patch.pianoModel !== undefined ? { pianoModel: patch.pianoModel } : {}),
+        ...(patch.audioPreset !== undefined ? { audioPreset: patch.audioPreset } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(liveRecordings.id, recordingId), eq(liveRecordings.userId, userId)))
+      .returning();
+    return row ? this.mapLiveRecordingRow(row) : null;
+  }
+
+  async deleteLiveRecording(userId: string, recordingId: string): Promise<boolean> {
+    await this.ensureLiveRecordingsTable();
+    const deleted = await this.db
+      .delete(liveRecordings)
+      .where(and(eq(liveRecordings.id, recordingId), eq(liveRecordings.userId, userId)))
+      .returning({ id: liveRecordings.id });
+    return deleted.length > 0;
   }
 
   async listVisualizerPresets(userId: string): Promise<VisualizerPreset[]> {

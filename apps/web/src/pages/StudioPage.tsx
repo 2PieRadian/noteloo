@@ -19,8 +19,7 @@ import {
 import {
   ArrowLeft,
   BookmarkPlus,
-  FileAudio,
-  Film,
+  Download,
   Loader2,
   PanelLeft,
   PanelRight,
@@ -31,8 +30,7 @@ import {
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
 import { notifyToast } from '../lib/toast.js';
-import { ExportAudioModal } from '../components/studio/ExportAudioModal.js';
-import { ExportVideoModal } from '../components/studio/ExportVideoModal.js';
+import { ExportStudioModal } from '../components/studio/ExportStudioModal.js';
 import { StudioLeftPanel } from '../components/studio/StudioLeftPanel.js';
 import { StudioRightPanel } from '../components/studio/StudioRightPanel.js';
 import { StudioTimeline } from '../components/studio/StudioTimeline.js';
@@ -63,7 +61,6 @@ export function StudioPage(): React.JSX.Element {
   const [loading, setLoading] = useState(true);
   const [currentSecDisplay, setCurrentSecDisplay] = useState(0);
   const [exportOpen, setExportOpen] = useState(false);
-  const [exportAudioOpen, setExportAudioOpen] = useState(false);
   const [savePresetOpen, setSavePresetOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
 
@@ -313,18 +310,12 @@ export function StudioPage(): React.JSX.Element {
 
           <Button
             size="sm"
-            variant="secondary"
-            onClick={() => setExportAudioOpen(true)}
+            onClick={() => setExportOpen(true)}
             className="gap-1.5 text-xs"
-            title="Convert MIDI to FLAC, WAV, MP3, or AAC"
+            title="Export Video, Studio Audio, or MIDI"
           >
-            <FileAudio className="h-3.5 w-3.5 text-[#22D3EE]" />
-            Export Audio
-          </Button>
-
-          <Button size="sm" onClick={() => setExportOpen(true)} className="gap-1.5 text-xs">
-            <Film className="h-3.5 w-3.5" />
-            Export Video
+            <Download className="h-3.5 w-3.5" />
+            Export
           </Button>
         </div>
       </header>
@@ -354,11 +345,8 @@ export function StudioPage(): React.JSX.Element {
         }}
       />
 
-      {/* Export Audio Dialog */}
-      <ExportAudioModal open={exportAudioOpen} onOpenChange={setExportAudioOpen} />
-
-      {/* Export Video Dialog */}
-      <ExportVideoModal open={exportOpen} onOpenChange={setExportOpen} />
+      {/* Unified Export Studio Dialog (Video, Audio, MIDI) */}
+      <ExportStudioModal open={exportOpen} onOpenChange={setExportOpen} />
 
       {/* Save Scene Preset Dialog */}
       <Dialog open={savePresetOpen} onOpenChange={setSavePresetOpen}>

@@ -3,8 +3,11 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import {
+  AudioEngineConfigSchema,
   EffectPresetSchema,
   ExportSettingsSchema,
+  ParsedMidiSchema,
+  PianoModelSchema,
   ProjectDocumentSchema,
   UserSettingsSchema,
   VisualizerPresetSchema,
@@ -45,6 +48,22 @@ const BulkDeleteProjectsSchema = z.union([
   z.object({ all: z.literal(true) }),
   z.object({ ids: z.array(z.string().min(1)).min(1).max(500) }),
 ]);
+
+const CreateLiveRecordingBodySchema = z.object({
+  title: z.string().min(1).max(120).optional(),
+  duration: z.number().min(0).optional(),
+  midi: ParsedMidiSchema,
+  pianoModel: PianoModelSchema.optional(),
+  audioPreset: AudioEngineConfigSchema.shape.preset.optional(),
+});
+
+const UpdateLiveRecordingBodySchema = z.object({
+  title: z.string().min(1).max(120).optional(),
+  duration: z.number().min(0).optional(),
+  midi: ParsedMidiSchema.optional(),
+  pianoModel: PianoModelSchema.optional(),
+  audioPreset: AudioEngineConfigSchema.shape.preset.optional(),
+});
 
 const DevAuthSchema = z.object({
   email: z.string().email(),
@@ -214,6 +233,60 @@ export async function buildApiServer(opts: AppServerOptions = {}): Promise<{
         ? await repo.deleteAllProjects(user.id)
         : await repo.deleteProjects(user.id, parsed.data.ids);
     return { deletedCount };
+  });
+
+  // Live Saved Recordings CRUD
+  app.get('/api/live-recordings', async (request, reply) => {
+    const user = await requireUser(request);
+    if (!user) return reply.code(401).send({ error: 'Authentication required' });
+    const recordings = await repo.listLiveRecordings(user.id);
+    return { recordings };
+  });
+
+  app.get('/api/live-recordings/:id', async (request, reply) => {
+    const user = await requireUser(request);
+    if (!user) return reply.code(401).send({ error: 'Authentication required' });
+    const { id } = request.params as { id: string };
+    const recording = await repo.getLiveRecording(user.id, id);
+    if (!recording) return reply.code(404).send({ error: 'Recording not found' });
+    return { recording };
+  });
+
+  app.post('/api/live-recordings', async (request, reply) => {
+    const user = await requireUser(request);
+    if (!user) return reply.code(401).send({ error: 'Authentication required' });
+    const parsed = CreateLiveRecordingBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply
+        .code(400)
+        .send({ error: 'Invalid live recording payload', details: parsed.error.flatten() });
+    }
+    const recording = await repo.createLiveRecording(user.id, parsed.data);
+    return reply.code(201).send({ recording });
+  });
+
+  app.patch('/api/live-recordings/:id', async (request, reply) => {
+    const user = await requireUser(request);
+    if (!user) return reply.code(401).send({ error: 'Authentication required' });
+    const { id } = request.params as { id: string };
+    const parsed = UpdateLiveRecordingBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply
+        .code(400)
+        .send({ error: 'Invalid live recording update', details: parsed.error.flatten() });
+    }
+    const recording = await repo.updateLiveRecording(user.id, id, parsed.data);
+    if (!recording) return reply.code(404).send({ error: 'Recording not found' });
+    return { recording };
+  });
+
+  app.delete('/api/live-recordings/:id', async (request, reply) => {
+    const user = await requireUser(request);
+    if (!user) return reply.code(401).send({ error: 'Authentication required' });
+    const { id } = request.params as { id: string };
+    const ok = await repo.deleteLiveRecording(user.id, id);
+    if (!ok) return reply.code(404).send({ error: 'Recording not found' });
+    return { deleted: true };
   });
 
   // Visualizer presets & Marketplace

@@ -8,10 +8,12 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import type {
+  AudioEngineConfig,
   EffectParams,
   ExportSettings,
   Keyframe,
   ParsedMidi,
+  PianoModelType,
   StudioSceneConfig,
   TimelineTrack,
 } from '@noteloo/shared';
@@ -119,5 +121,19 @@ export const userSettings = pgTable('user_settings', {
   autosaveEnabled: boolean('autosave_enabled').default(true).notNull(),
   autosaveIntervalSec: integer('autosave_interval_sec').default(15).notNull(),
   keyboardShortcutsEnabled: boolean('keyboard_shortcuts_enabled').default(true).notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const liveRecordings = pgTable('live_recordings', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(),
+  duration: integer('duration').default(0).notNull(),
+  midi: jsonb('midi').$type<ParsedMidi>().notNull(),
+  pianoModel: text('piano_model').$type<PianoModelType>().default('concert-grand').notNull(),
+  audioPreset: text('audio_preset').$type<AudioEngineConfig['preset']>().default('salamander').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });

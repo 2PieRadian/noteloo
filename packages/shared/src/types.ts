@@ -629,4 +629,27 @@ export interface StudioSelection {
   id?: string;
 }
 
+export const LiveRecordingSchema = z.object({
+  id: z.string(),
+  userId: z.string(),
+  title: z.string().min(1).max(120),
+  duration: z.number().min(0),
+  midi: ParsedMidiSchema,
+  pianoModel: PianoModelSchema.default('concert-grand'),
+  audioPreset: AudioEngineConfigSchema.shape.preset.default('salamander'),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type LiveRecording = z.infer<typeof LiveRecordingSchema>;
+
+export interface MidiExportOptions {
+  fileName?: string;
+  includeMutedTracks?: boolean;
+  includeControlEvents?: boolean;
+  splitByHand?: boolean;
+  startTime?: number;
+  endTime?: number;
+  tempoScale?: number;
+}
+
 export type EditorPanelQuality = QualityLevel;

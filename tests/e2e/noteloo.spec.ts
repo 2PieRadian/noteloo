@@ -22,17 +22,22 @@ test.describe('Noteloo Studio Critical User Journeys', () => {
     await page.getByRole('button', { name: '2D 88' }).click();
     await page.getByRole('button', { name: '2D 61' }).click();
     await page.getByRole('button', { name: '3D', exact: true }).click();
-    await expect(page.getByRole('button', { name: /Export Video/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Export$/i })).toBeVisible();
     await expect(page.getByRole('button', { name: /Keyframe Camera/i })).toBeVisible();
 
     // Add a camera keyframe and verify undo/redo works
     await page.getByRole('button', { name: /Keyframe Camera/i }).click();
     await expect(page.getByText(/Camera keyframe added/i)).toBeVisible();
 
-    // Open Export modal and inspect 16:9 / 9:16 / 1:1 presets
-    await page.getByRole('button', { name: /Export Video/i }).click();
+    // Open unified Export Studio modal and inspect Video / Audio / MIDI tabs
+    await page.getByRole('button', { name: /^Export$/i }).click();
+    await expect(page.getByText(/Export Studio/i)).toBeVisible();
     await expect(page.getByText(/Export Deterministic Studio Video/i)).toBeVisible();
     await expect(page.getByRole('button', { name: /Shorts \/ Reels 9:16/i })).toBeVisible();
+    await page.getByRole('tab', { name: /Audio/i }).click();
+    await expect(page.getByText(/Convert MIDI to Studio Audio/i).or(page.getByText(/FLAC/i).first())).toBeVisible();
+    await page.getByRole('tab', { name: /MIDI/i }).click();
+    await expect(page.getByRole('button', { name: /Export MIDI \(\.mid\)/i })).toBeVisible();
     await page.getByRole('button', { name: /^Close$/i }).click();
 
     // Navigate back to dashboard & verify project appears
@@ -40,13 +45,15 @@ test.describe('Noteloo Studio Critical User Journeys', () => {
     await expect(page).toHaveURL(/\/dashboard/);
     await expect(page.getByText(/Midnight Nocturne/i).first()).toBeVisible();
 
-    // Visit Live MIDI page and test virtual piano strip + 2D 88/61 modes
+    // Visit Live MIDI page and test virtual piano strip + 2D 88/61 modes + Live Saved Recordings tab
     await page.getByRole('link', { name: /Live MIDI/i }).click();
     await expect(page).toHaveURL(/\/live/);
     await expect(page.getByText(/Live MIDI Performance/i)).toBeVisible();
     await page.getByRole('button', { name: '2D (88)' }).click();
     await page.getByRole('button', { name: '2D (61)' }).click();
     await expect(page.getByRole('button', { name: 'C4' })).toBeVisible();
+    await page.getByRole('tab', { name: /Live Saved Recordings/i }).click();
+    await expect(page.getByRole('heading', { name: /Live Saved Recordings/i })).toBeVisible();
 
     // Visit Effects, Templates, Marketplace, Settings
     await page.getByRole('link', { name: /Effects/i }).click();

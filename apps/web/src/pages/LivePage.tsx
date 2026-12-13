@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { PianoAudioEngine, preloadConcertGrandSamples } from '@noteloo/audio-engine';
 import {
   WebMidiManager,
@@ -12,6 +13,7 @@ import {
   DEFAULT_SCENE_CONFIG,
   type AudioEngineConfig,
   type BackgroundImageFit,
+  type LiveRecording,
   type MidiControlEvent,
   type MidiNote,
   type ParsedMidi,
@@ -31,8 +33,24 @@ import {
   SelectValue,
   Slider,
   Switch,
+  Tabs,
+  TabsList,
+  TabsTrigger,
 } from '@noteloo/ui';
-import { AlertTriangle, Circle, Image as ImageIcon, Piano, Radio, Square, Usb } from 'lucide-react';
+import {
+  AlertTriangle,
+  Circle,
+  Disc3,
+  ExternalLink,
+  Image as ImageIcon,
+  Loader2,
+  Piano,
+  Radio,
+  Save,
+  Trash2,
+  Usb,
+} from 'lucide-react';
+import { LiveSavedRecordingsTab } from '../components/live/LiveSavedRecordingsTab.js';
 import { Background2DControls, type Background2DPatch } from '../components/studio/Background2DControls.js';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
@@ -64,7 +82,17 @@ const ON_SCREEN_KEYS = Array.from({ length: 17 }, (_, i) => 60 + i); // C4..E5
 export function LivePage(): React.JSX.Element {
   const { getToken } = useNotelooAuth();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab: 'stage' | 'recordings' =
+    searchParams.get('tab') === 'recordings' ? 'recordings' : 'stage';
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  const setActiveTab = (tab: 'stage' | 'recordings') => {
+    setSearchParams(tab === 'recordings' ? { tab: 'recordings' } : {}, { replace: true });
+  };
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -118,6 +146,9 @@ export function LivePage(): React.JSX.Element {
 
   // Recording live performance to MIDI
   const [isRecording, setIsRecording] = useState(false);
+  const [savingRecordingMode, setSavingRecordingMode] = useState<'save' | 'studio' | null>(null);
+  const [recordingElapsedSec, setRecordingElapsedSec] = useState(0);
+  const [recordedNoteCount, setRecordedNoteCount] = useState(0);
   const isRecordingRef = useRef(false);
   const recordStartPerfRef = useRef(0);
   const openRecordedNotesRef = useRef<Map<number, { startSec: number; velocity: number }>>(
@@ -126,6 +157,51 @@ export function LivePage(): React.JSX.Element {
   const finishedNotesRef = useRef<MidiNote[]>([]);
   const recordedSustainEventsRef = useRef<MidiControlEvent[]>([]);
   isRecordingRef.current = isRecording;
+
+  const recordingsQuery = useQuery({
+    queryKey: ['live-recordings'],
+    queryFn: api.listLiveRecordings,
+  });
+
+  const renameRecordingMutation = useMutation({
+    mutationFn: ({ id, title }: { id: string; title: string }) =>
+      api.updateLiveRecording(id, { title }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['live-recordings'] });
+      notifyToast('Recording renamed', { variant: 'success' });
+    },
+    onError: (err) => {
+      notifyToast('Could not rename recording', {
+        description: err instanceof Error ? err.message : 'Server error',
+        variant: 'error',
+      });
+    },
+  });
+
+  const deleteRecordingMutation = useMutation({
+    mutationFn: api.deleteLiveRecording,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['live-recordings'] });
+      notifyToast('Recording deleted', { variant: 'success' });
+    },
+    onError: (err) => {
+      notifyToast('Could not delete recording', {
+        description: err instanceof Error ? err.message : 'Server error',
+        variant: 'error',
+      });
+    },
+  });
+
+  useEffect(() => {
+    if (!isRecording) return;
+    const timer = window.setInterval(() => {
+      setRecordingElapsedSec((performance.now() - recordStartPerfRef.current) / 1000);
+      setRecordedNoteCount(
+        finishedNotesRef.current.length + openRecordedNotesRef.current.size,
+      );
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [isRecording]);
 
   const updateActiveNamesUi = () => {
     const names: string[] = [];
@@ -239,7 +315,9 @@ export function LivePage(): React.JSX.Element {
       rafId = requestAnimationFrame(tick);
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
       lastNow = now;
-      renderer.updateAndRender(0, dt, liveVelocitiesRef.current);
+      if (activeTabRef.current === 'stage') {
+        renderer.updateAndRender(0, dt, liveVelocitiesRef.current);
+      }
     };
     rafId = requestAnimationFrame(tick);
 
@@ -326,6 +404,7 @@ export function LivePage(): React.JSX.Element {
   useEffect(() => {
     const held = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
+      if (activeTabRef.current !== 'stage') return;
       if (e.repeat) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
@@ -341,6 +420,7 @@ export function LivePage(): React.JSX.Element {
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
+      if (activeTabRef.current !== 'stage' && held.size === 0) return;
       if (e.code === 'Space') {
         e.preventDefault();
         applyLiveSustain(false, 0);
@@ -380,97 +460,202 @@ export function LivePage(): React.JSX.Element {
     });
   };
 
-  const handleToggleRecording = async () => {
-    if (!isRecording) {
-      finishedNotesRef.current = [];
-      openRecordedNotesRef.current.clear();
-      recordedSustainEventsRef.current = sustainActiveRef.current
-        ? [{ time: 0, number: 64, value: 1, name: 'sustain' }]
-        : [];
-      recordStartPerfRef.current = performance.now();
-      setIsRecording(true);
-      notifyToast('Live MIDI recording started', { variant: 'info' });
-    } else {
-      const stopSec = Math.max(0, (performance.now() - recordStartPerfRef.current) / 1000);
-      for (const midi of Array.from(openRecordedNotesRef.current.keys())) {
-        closeRecordedNote(midi, stopSec);
-      }
-      setIsRecording(false);
-      const notes = [...finishedNotesRef.current].sort((a, b) => a.time - b.time);
-      const sustainEvents = [...recordedSustainEventsRef.current].sort((a, b) => a.time - b.time);
-      if (notes.length === 0) {
-        notifyToast('No notes recorded', {
-          description: 'Play keys on your MIDI or on-screen keyboard while recording.',
-          variant: 'warning',
+  const handleStartRecording = () => {
+    finishedNotesRef.current = [];
+    openRecordedNotesRef.current.clear();
+    recordedSustainEventsRef.current = sustainActiveRef.current
+      ? [{ time: 0, number: 64, value: 1, name: 'sustain' }]
+      : [];
+    recordStartPerfRef.current = performance.now();
+    setRecordingElapsedSec(0);
+    setRecordedNoteCount(0);
+    setIsRecording(true);
+    notifyToast('Live MIDI recording started', { variant: 'info' });
+  };
+
+  const handleDiscardRecording = () => {
+    finishedNotesRef.current = [];
+    openRecordedNotesRef.current.clear();
+    recordedSustainEventsRef.current = [];
+    setIsRecording(false);
+    setRecordingElapsedSec(0);
+    setRecordedNoteCount(0);
+    notifyToast('Recording discarded', { variant: 'info' });
+  };
+
+  const finalizeRecordedMidi = (): { parsed: ParsedMidi; duration: number; title: string } | null => {
+    const stopSec = Math.max(0, (performance.now() - recordStartPerfRef.current) / 1000);
+    for (const midi of Array.from(openRecordedNotesRef.current.keys())) {
+      closeRecordedNote(midi, stopSec);
+    }
+    setIsRecording(false);
+    setRecordingElapsedSec(0);
+    setRecordedNoteCount(0);
+
+    const notes = [...finishedNotesRef.current].sort((a, b) => a.time - b.time);
+    const sustainEvents = [...recordedSustainEventsRef.current].sort((a, b) => a.time - b.time);
+    if (notes.length === 0) {
+      notifyToast('No notes recorded', {
+        description: 'Play keys on your MIDI or on-screen keyboard while recording.',
+        variant: 'warning',
+      });
+      return null;
+    }
+
+    const duration = Math.max(
+      2,
+      Math.ceil(
+        Math.max(
+          ...notes.map((n) => n.time + n.duration),
+          ...sustainEvents.map((s) => s.time),
+        ) + 1,
+      ),
+    );
+    const title = `Live Take — ${new Date().toLocaleTimeString()}`;
+    const parsed: ParsedMidi = {
+      id: `live-${Date.now()}`,
+      fileName: 'live-performance.mid',
+      name: title,
+      duration,
+      ppq: 480,
+      bpm: 120,
+      timeSignature: [4, 4],
+      tempos: [{ time: 0, ticks: 0, bpm: 120 }],
+      tracks: [
+        {
+          index: 0,
+          name: 'Live Keyboard',
+          instrument: 'Acoustic Grand Piano',
+          channel: 0,
+          noteCount: notes.length,
+          color: '#22D3EE',
+          muted: false,
+          solo: false,
+          visible: true,
+          hand: 'both',
+          notes,
+          sustainEvents,
+        },
+      ],
+      totalNotes: notes.length,
+      minPitch: Math.min(...notes.map((n) => n.midi)),
+      maxPitch: Math.max(...notes.map((n) => n.midi)),
+    };
+
+    return { parsed, duration, title };
+  };
+
+  const handleOpenRecordingInStudio = async (recording: LiveRecording) => {
+    try {
+      const scene = structuredClone(DEFAULT_SCENE_CONFIG);
+      scene.piano.model = recording.pianoModel ?? 'concert-grand';
+      scene.audio.preset = recording.audioPreset ?? DEFAULT_SCENE_CONFIG.audio.preset;
+      const project = await api.createProject({
+        title: recording.title,
+        duration: Math.max(2, Math.ceil(recording.midi.duration + 1)),
+        midi: recording.midi,
+        scene,
+      });
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      navigate(`/studio/${project.id}`);
+    } catch (err) {
+      notifyToast('Could not open recording in Studio', {
+        description: err instanceof Error ? err.message : 'Server error',
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleStopRecording = async (mode: 'save' | 'studio') => {
+    const finalized = finalizeRecordedMidi();
+    if (!finalized) return;
+
+    const { parsed, duration, title } = finalized;
+    setSavingRecordingMode(mode);
+    try {
+      await api.createLiveRecording({
+        title,
+        duration,
+        midi: parsed,
+        pianoModel,
+        audioPreset,
+      });
+      void queryClient.invalidateQueries({ queryKey: ['live-recordings'] });
+
+      if (mode === 'save') {
+        notifyToast('Recording saved to Live Saved Recordings', {
+          description: `${parsed.totalNotes} notes captured (${duration}s).`,
+          variant: 'success',
         });
         return;
       }
-      const duration = Math.max(
-        2,
-        Math.ceil(
-          Math.max(
-            ...notes.map((n) => n.time + n.duration),
-            ...sustainEvents.map((s) => s.time),
-          ) + 1,
-        ),
-      );
-      const parsed: ParsedMidi = {
-        id: `live-${Date.now()}`,
-        fileName: 'live-performance.mid',
-        name: 'Live MIDI Performance',
-        duration,
-        ppq: 480,
-        bpm: 120,
-        timeSignature: [4, 4],
-        tempos: [{ time: 0, ticks: 0, bpm: 120 }],
-        tracks: [
-          {
-            index: 0,
-            name: 'Live Keyboard',
-            instrument: 'Acoustic Grand Piano',
-            channel: 0,
-            noteCount: notes.length,
-            color: '#22D3EE',
-            muted: false,
-            solo: false,
-            visible: true,
-            hand: 'both',
-            notes,
-            sustainEvents,
-          },
-        ],
-        totalNotes: notes.length,
-        minPitch: Math.min(...notes.map((n) => n.midi)),
-        maxPitch: Math.max(...notes.map((n) => n.midi)),
-      };
 
+      const scene = structuredClone(DEFAULT_SCENE_CONFIG);
+      scene.piano.model = pianoModel;
+      scene.audio.preset = audioPreset;
       const project = await api.createProject({
-        title: `Live Take — ${new Date().toLocaleTimeString()}`,
+        title,
         duration,
         midi: parsed,
+        scene,
       });
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
       navigate(`/studio/${project.id}`);
+    } catch (err) {
+      notifyToast(
+        mode === 'save' ? 'Could not save live recording' : 'Could not open recording in Studio',
+        {
+          description: err instanceof Error ? err.message : 'Server error',
+          variant: 'error',
+        },
+      );
+    } finally {
+      setSavingRecordingMode(null);
     }
   };
+
+  const savedRecordingsCount = recordingsQuery.data?.length ?? 0;
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[#09090B]">
       {/* Live MIDI Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#292933] bg-[#121216] px-5 py-3">
-        <div className="flex items-center gap-3">
-          <Radio className="h-5 w-5 text-[#22D3EE]" />
-          <div>
-            <h1 className="font-display text-base font-semibold text-[#E4E4E7]">
-              Live MIDI Performance
-            </h1>
-            <p className="text-[11px] text-[#A1A1AA]">
-              Connect a physical USB/Bluetooth MIDI keyboard or play via QWERTY / touch keys.
-            </p>
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-3">
+            <Radio className="h-5 w-5 text-[#22D3EE]" />
+            <div>
+              <h1 className="font-display text-base font-semibold text-[#E4E4E7]">
+                Live MIDI Performance
+              </h1>
+              <p className="text-[11px] text-[#A1A1AA]">
+                Connect a physical USB/Bluetooth MIDI keyboard or play via QWERTY / touch keys.
+              </p>
+            </div>
           </div>
+
+          <Tabs
+            value={activeTab}
+            onValueChange={(v) => setActiveTab(v === 'recordings' ? 'recordings' : 'stage')}
+          >
+            <TabsList>
+              <TabsTrigger value="stage" className="gap-1.5">
+                <Radio className="h-3.5 w-3.5 text-[#22D3EE]" />
+                Live Stage
+              </TabsTrigger>
+              <TabsTrigger value="recordings" className="gap-1.5">
+                <Disc3 className="h-3.5 w-3.5 text-[#8B5CF6]" />
+                Live Saved Recordings
+                <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 font-mono text-[10px]">
+                  {savedRecordingsCount}
+                </Badge>
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center rounded-lg border border-[#292933] bg-[#09090B] p-0.5">
+        {activeTab === 'stage' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center rounded-lg border border-[#292933] bg-[#09090B] p-0.5">
             <Button
               size="sm"
               variant={liveViewMode === '3d' ? 'default' : 'ghost'}
@@ -610,57 +795,125 @@ export function LivePage(): React.JSX.Element {
             {connected ? 'Refresh MIDI' : 'Connect MIDI Keyboard'}
           </Button>
 
-          <Button
-            size="sm"
-            variant={isRecording ? 'destructive' : 'cyan'}
-            onClick={() => void handleToggleRecording()}
-            className="gap-1.5"
-          >
-            {isRecording ? (
-              <>
-                <Square className="h-3.5 w-3.5" />
-                Stop & Open in Studio
-              </>
-            ) : (
-              <>
-                <Circle className="h-3.5 w-3.5 fill-current" />
-                Record Take
-              </>
-            )}
-          </Button>
-        </div>
-      </div>
-
-      {/* Compatibility / Permission Notice */}
-      {(!support.supported || midiError) && (
-        <div className="flex items-center justify-between gap-3 border-b border-[#F59E0B]/30 bg-[#F59E0B]/10 px-5 py-2 text-xs text-[#FCD34D]">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{midiError ?? support.reason}</span>
-          </div>
-          <Badge variant="secondary">QWERTY + Virtual Piano Active</Badge>
-        </div>
-      )}
-
-      {/* 3D Live Stage */}
-      <div ref={containerRef} className="relative min-h-0 flex-1">
-        <canvas ref={canvasRef} className="block h-full w-full" />
-
-        {/* Live Telemetry Overlay */}
-        <div className="pointer-events-none absolute left-4 top-4 flex flex-wrap items-center gap-2">
-          <Badge variant={connected ? 'cyan' : 'secondary'}>
-            {connected ? `MIDI Ready (${devices.length} devices)` : 'Virtual Keyboard Mode'}
-          </Badge>
-          {sustainActive && <Badge variant="default">Sustain Pedal Down</Badge>}
-          {activeNoteNames.length > 0 && (
-            <Badge variant="secondary" className="font-mono text-[#22D3EE]">
-              {activeNoteNames.join(' ')}
-            </Badge>
+          {!isRecording ? (
+            <Button
+              size="sm"
+              variant="cyan"
+              disabled={savingRecordingMode !== null}
+              onClick={handleStartRecording}
+              className="gap-1.5"
+            >
+              {savingRecordingMode !== null ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Saving...
+                </>
+              ) : (
+                <>
+                  <Circle className="h-3.5 w-3.5 fill-current" />
+                  Record Take
+                </>
+              )}
+            </Button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="destructive" className="font-mono text-[10px]">
+                REC {Math.floor(recordingElapsedSec / 60)}:
+                {String(Math.floor(recordingElapsedSec % 60)).padStart(2, '0')} •{' '}
+                {recordedNoteCount} notes
+              </Badge>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={savingRecordingMode !== null}
+                onClick={() => void handleStopRecording('save')}
+                className="gap-1.5 border border-[#22D3EE]/40 text-[#22D3EE] hover:bg-[#22D3EE]/10"
+                title="Stop recording and save to Live Saved Recordings"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Stop &amp; Save
+              </Button>
+              <Button
+                size="sm"
+                variant="default"
+                disabled={savingRecordingMode !== null}
+                onClick={() => void handleStopRecording('studio')}
+                className="gap-1.5"
+                title="Stop recording, save it, and open immediately in 3D Studio"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Stop &amp; Open in Studio
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                disabled={savingRecordingMode !== null}
+                onClick={handleDiscardRecording}
+                title="Discard current recording"
+                className="text-[#A1A1AA] hover:text-[#EF4444]"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </Button>
+            </div>
           )}
         </div>
+        )}
       </div>
 
-      {/* Interactive Virtual / QWERTY Fallback Strip */}
+      {/* Live Saved Recordings Tab */}
+      {activeTab === 'recordings' && (
+        <LiveSavedRecordingsTab
+          recordings={recordingsQuery.data ?? []}
+          isLoading={recordingsQuery.isLoading}
+          isError={recordingsQuery.isError}
+          errorMessage={
+            recordingsQuery.error instanceof Error ? recordingsQuery.error.message : undefined
+          }
+          onRetry={() => void recordingsQuery.refetch()}
+          onBackToStage={() => setActiveTab('stage')}
+          onOpenInStudio={handleOpenRecordingInStudio}
+          onRename={async (id, title) => {
+            await renameRecordingMutation.mutateAsync({ id, title });
+          }}
+          onDelete={async (id) => {
+            await deleteRecordingMutation.mutateAsync(id);
+          }}
+          active={activeTab === 'recordings'}
+        />
+      )}
+
+      {/* Live Stage Tab (kept mounted to preserve WebGL & MIDI connection) */}
+      <div className={activeTab === 'stage' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+        {/* Compatibility / Permission Notice */}
+        {(!support.supported || midiError) && (
+          <div className="flex items-center justify-between gap-3 border-b border-[#F59E0B]/30 bg-[#F59E0B]/10 px-5 py-2 text-xs text-[#FCD34D]">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{midiError ?? support.reason}</span>
+            </div>
+            <Badge variant="secondary">QWERTY + Virtual Piano Active</Badge>
+          </div>
+        )}
+
+        {/* 3D Live Stage */}
+        <div ref={containerRef} className="relative min-h-0 flex-1">
+          <canvas ref={canvasRef} className="block h-full w-full" />
+
+          {/* Live Telemetry Overlay */}
+          <div className="pointer-events-none absolute left-4 top-4 flex flex-wrap items-center gap-2">
+            <Badge variant={connected ? 'cyan' : 'secondary'}>
+              {connected ? `MIDI Ready (${devices.length} devices)` : 'Virtual Keyboard Mode'}
+            </Badge>
+            {sustainActive && <Badge variant="default">Sustain Pedal Down</Badge>}
+            {activeNoteNames.length > 0 && (
+              <Badge variant="secondary" className="font-mono text-[#22D3EE]">
+                {activeNoteNames.join(' ')}
+              </Badge>
+            )}
+          </div>
+        </div>
+
+        {/* Interactive Virtual / QWERTY Fallback Strip */}
       <div className="border-t border-[#292933] bg-[#121216] px-4 py-3 noteloo-interactive">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#A1A1AA]">
           <span className="inline-flex items-center gap-1.5">
@@ -736,6 +989,7 @@ export function LivePage(): React.JSX.Element {
             );
           })}
         </div>
+      </div>
       </div>
     </div>
   );

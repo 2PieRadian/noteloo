@@ -29,6 +29,7 @@ import {
   WebMidiManager,
   buildMidiIndex,
   buildMidiMetronomeBeats,
+  exportParsedMidiToBytes,
   getMidiBpmAtTime,
   getPianoLayoutForCount,
   midiToNoteName,
@@ -203,6 +204,72 @@ describe('MIDI Engine & 88-Key Layout', () => {
     parsed.tracks[0]!.solo = true;
     const soloIdx = buildMidiIndex(parsed);
     expect(soloIdx.notes.every((n) => n.trackIndex === 0)).toBe(true);
+  });
+
+  it('exports ParsedMidi back to a valid Standard MIDI (.mid) binary with options', () => {
+    const bytes = buildDemoMidiBytes('demo-midnight-nocturne');
+    const parsed = parseMidiArrayBuffer(bytes.buffer.slice(0) as ArrayBuffer, 'nocturne.mid');
+    parsed.tracks[0]!.sustainEvents = [
+      { time: 0.25, number: 64, value: 1, name: 'sustain' },
+      { time: 2.5, number: 64, value: 0, name: 'sustain' },
+    ];
+
+    // Full export round-trip
+    const exported = exportParsedMidiToBytes(parsed, {
+      fileName: 'My Nocturne Export',
+      includeControlEvents: true,
+    });
+    expect(exported.fileName).toBe('My-Nocturne-Export.mid');
+    expect(exported.trackCount).toBe(parsed.tracks.length);
+    expect(exported.noteCount).toBe(parsed.totalNotes);
+    expect(exported.controlEventCount).toBe(2);
+
+    const reparsed = parseMidiArrayBuffer(
+      exported.bytes.buffer.slice(
+        exported.bytes.byteOffset,
+        exported.bytes.byteOffset + exported.bytes.byteLength,
+      ) as ArrayBuffer,
+      exported.fileName,
+    );
+    expect(reparsed.totalNotes).toBe(parsed.totalNotes);
+    expect(reparsed.tracks[0]?.sustainEvents.length).toBe(2);
+    expect(reparsed.bpm).toBeCloseTo(parsed.bpm, 0);
+
+    // Muted track filtering
+    parsed.tracks[0]!.muted = true;
+    const unmutedOnly = exportParsedMidiToBytes(parsed, { includeMutedTracks: false });
+    expect(unmutedOnly.trackCount).toBe(1);
+    expect(unmutedOnly.noteCount).toBe(parsed.tracks[1]!.notes.length);
+
+    // Hand splitting on single combined track + range trimming
+    parsed.tracks[0]!.muted = false;
+    const singleTrack: ParsedMidi = {
+      ...parsed,
+      tracks: [
+        {
+          ...parsed.tracks[0]!,
+          hand: 'both',
+          notes: [...parsed.tracks[0]!.notes, ...parsed.tracks[1]!.notes].sort(
+            (a, b) => a.time - b.time,
+          ),
+        },
+      ],
+    };
+    const splitExport = exportParsedMidiToBytes(singleTrack, {
+      splitByHand: true,
+      startTime: 0,
+      endTime: 4,
+      includeControlEvents: false,
+    });
+    expect(splitExport.trackCount).toBe(2);
+    expect(splitExport.controlEventCount).toBe(0);
+    expect(splitExport.noteCount).toBeLessThan(parsed.totalNotes);
+
+    // Throws cleanly if all tracks muted and excluded
+    singleTrack.tracks[0]!.muted = true;
+    expect(() =>
+      exportParsedMidiToBytes(singleTrack, { includeMutedTracks: false }),
+    ).toThrow(/No playable notes/i);
   });
 });
 

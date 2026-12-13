@@ -302,4 +302,143 @@ describe('Noteloo Fastify API & Persistence', () => {
     expect(res.body.error).toContain('The specified bucket does not exist');
     expect(res.body.hint).toContain('R2_ACCOUNT_ID');
   });
+
+  it('creates, lists, renames, isolates, and deletes live saved recordings', async () => {
+    const { app } = await serverPromise;
+
+    const unauthRes = await app.inject({ method: 'GET', url: '/api/live-recordings' });
+    expect(unauthRes.statusCode).toBe(401);
+
+    const user1Login = await app.inject({
+      method: 'POST',
+      url: '/api/auth/dev-login',
+      payload: { email: 'live1@noteloo.com', displayName: 'Live Pianist 1' },
+    });
+    const user2Login = await app.inject({
+      method: 'POST',
+      url: '/api/auth/dev-login',
+      payload: { email: 'live2@noteloo.com', displayName: 'Live Pianist 2' },
+    });
+    const h1 = { authorization: `Bearer ${(user1Login.json() as { token: string }).token}` };
+    const h2 = { authorization: `Bearer ${(user2Login.json() as { token: string }).token}` };
+
+    const sampleMidi = {
+      id: 'live-rec-test',
+      fileName: 'live-take.mid',
+      name: 'Live Take',
+      duration: 4,
+      ppq: 480,
+      bpm: 120,
+      timeSignature: [4, 4] as [number, number],
+      tempos: [{ time: 0, ticks: 0, bpm: 120 }],
+      tracks: [
+        {
+          index: 0,
+          name: 'Live Keyboard',
+          instrument: 'Acoustic Grand Piano',
+          channel: 0,
+          noteCount: 2,
+          color: '#22D3EE',
+          muted: false,
+          solo: false,
+          visible: true,
+          hand: 'both' as const,
+          notes: [
+            {
+              id: 'n1',
+              midi: 60,
+              name: 'C4',
+              time: 0.2,
+              duration: 0.5,
+              velocity: 0.8,
+              ticks: 192,
+              durationTicks: 480,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'right' as const,
+            },
+            {
+              id: 'n2',
+              midi: 48,
+              name: 'C3',
+              time: 0.8,
+              duration: 0.6,
+              velocity: 0.75,
+              ticks: 768,
+              durationTicks: 576,
+              trackIndex: 0,
+              channel: 0,
+              hand: 'left' as const,
+            },
+          ],
+          sustainEvents: [{ time: 0.1, number: 64, value: 1, name: 'sustain' }],
+        },
+      ],
+      totalNotes: 2,
+      minPitch: 48,
+      maxPitch: 60,
+    };
+
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/live-recordings',
+      headers: h1,
+      payload: {
+        title: 'Midnight Improvisation',
+        duration: 4,
+        midi: sampleMidi,
+        pianoModel: 'glass-futuristic',
+        audioPreset: 'rich-grand',
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const created = (
+      createRes.json() as {
+        recording: { id: string; title: string; pianoModel: string; audioPreset: string };
+      }
+    ).recording;
+    expect(created.title).toBe('Midnight Improvisation');
+    expect(created.pianoModel).toBe('glass-futuristic');
+    expect(created.audioPreset).toBe('rich-grand');
+
+    const list1 = await app.inject({ method: 'GET', url: '/api/live-recordings', headers: h1 });
+    expect(list1.statusCode).toBe(200);
+    expect((list1.json() as { recordings: unknown[] }).recordings).toHaveLength(1);
+
+    const list2 = await app.inject({ method: 'GET', url: '/api/live-recordings', headers: h2 });
+    expect(list2.statusCode).toBe(200);
+    expect((list2.json() as { recordings: unknown[] }).recordings).toHaveLength(0);
+
+    const getOther = await app.inject({
+      method: 'GET',
+      url: `/api/live-recordings/${created.id}`,
+      headers: h2,
+    });
+    expect(getOther.statusCode).toBe(404);
+
+    const patchRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/live-recordings/${created.id}`,
+      headers: h1,
+      payload: { title: 'Improvisation Take #2' },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    expect((patchRes.json() as { recording: { title: string } }).recording.title).toBe(
+      'Improvisation Take #2',
+    );
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/live-recordings/${created.id}`,
+      headers: h1,
+    });
+    expect(delRes.statusCode).toBe(200);
+
+    const listAfterDel = await app.inject({
+      method: 'GET',
+      url: '/api/live-recordings',
+      headers: h1,
+    });
+    expect((listAfterDel.json() as { recordings: unknown[] }).recordings).toHaveLength(0);
+  });
 });
