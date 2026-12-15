@@ -36,17 +36,17 @@ export interface PlatformThemeColors {
 export type PlatformThemeColorKey = keyof PlatformThemeColors;
 
 export const DEFAULT_PLATFORM_THEME_COLORS: Readonly<PlatformThemeColors> = {
-  primary: MIDNIGHT_AURORA_TOKENS.colors.primary,
-  secondary: MIDNIGHT_AURORA_TOKENS.colors.secondary,
-  background: MIDNIGHT_AURORA_TOKENS.colors.background,
-  elevated: MIDNIGHT_AURORA_TOKENS.colors.elevated,
-  panel: MIDNIGHT_AURORA_TOKENS.colors.panel,
-  border: MIDNIGHT_AURORA_TOKENS.colors.border,
-  textPrimary: MIDNIGHT_AURORA_TOKENS.colors.textPrimary,
-  textSecondary: MIDNIGHT_AURORA_TOKENS.colors.textSecondary,
-  success: MIDNIGHT_AURORA_TOKENS.colors.success,
-  warning: MIDNIGHT_AURORA_TOKENS.colors.warning,
-  error: MIDNIGHT_AURORA_TOKENS.colors.error,
+  primary: '#24B47E',
+  secondary: '#3ECF8E',
+  background: '#0F0F10',
+  elevated: '#171719',
+  panel: '#212124',
+  border: '#2E2E33',
+  textPrimary: '#EDEDED',
+  textSecondary: '#8F8F96',
+  success: '#3ECF8E',
+  warning: '#F59E0B',
+  error: '#F87171',
 };
 
 export interface PlatformThemeColorField {
@@ -136,15 +136,15 @@ export const PLATFORM_THEME_PRESETS: ReadonlyArray<PlatformThemePreset> = [
   {
     id: 'midnight-aurora',
     name: 'Midnight Aurora',
-    description: 'Noteloo default — electric violet & aurora cyan on deep zinc obsidian.',
-    colors: { ...DEFAULT_PLATFORM_THEME_COLORS },
+    description: 'Electric violet & aurora cyan on deep zinc obsidian.',
+    colors: { ...MIDNIGHT_AURORA_TOKENS.colors },
   },
   {
     id: 'midnight-oled',
     name: 'Midnight OLED',
     description: 'True pitch-black backdrop with razor-sharp contrast and violet accents.',
     colors: {
-      ...DEFAULT_PLATFORM_THEME_COLORS,
+      ...MIDNIGHT_AURORA_TOKENS.colors,
       background: '#000000',
       elevated: '#09090C',
       panel: '#14141A',
@@ -226,20 +226,8 @@ export const PLATFORM_THEME_PRESETS: ReadonlyArray<PlatformThemePreset> = [
   {
     id: 'supabase-studio',
     name: 'Supabase Studio',
-    description: 'Supabase deep matte charcoal surfaces accented with crisp emerald green.',
-    colors: {
-      primary: '#24B47E',
-      secondary: '#3ECF8E',
-      background: '#0F0F10',
-      elevated: '#171719',
-      panel: '#212124',
-      border: '#2E2E33',
-      textPrimary: '#EDEDED',
-      textSecondary: '#8F8F96',
-      success: '#3ECF8E',
-      warning: '#F59E0B',
-      error: '#F87171',
-    },
+    description: 'Noteloo default — Supabase deep matte charcoal surfaces accented with crisp emerald green.',
+    colors: { ...DEFAULT_PLATFORM_THEME_COLORS },
   },
   {
     id: 'spotify-nocturne',

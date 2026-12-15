@@ -115,7 +115,7 @@ export function PlatformThemeProvider({
   }, []);
 
   const activePresetId = useMemo(() => matchPresetId(colors), [colors]);
-  const isDefaultTheme = activePresetId === 'midnight-aurora';
+  const isDefaultTheme = activePresetId === 'supabase-studio';
 
   const value = useMemo<PlatformThemeContextValue>(
     () => ({
