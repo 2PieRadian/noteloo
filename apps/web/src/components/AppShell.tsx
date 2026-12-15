@@ -12,6 +12,7 @@ import {
   X,
   Radio,
   FileAudio,
+  GraduationCap,
   BookOpen,
   Palette,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ import { MidiDropOverlay, useWindowMidiDrop } from './MidiDropOverlay.js';
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutGrid },
   { to: '/studio/new', label: 'MIDI Studio', icon: Piano },
+  { to: '/practice', label: 'Practice', icon: GraduationCap },
   { to: '/converter', label: 'MIDI to Audio', icon: FileAudio },
   { to: '/live', label: 'Live MIDI', icon: Radio },
   { to: '/blogs', label: 'Blogs', icon: BookOpen },
@@ -49,7 +51,8 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openingDroppedMidi, setOpeningDroppedMidi] = useState(false);
 
-  const allowGlobalStudioDrop = !pathname.startsWith('/converter');
+  const allowGlobalStudioDrop =
+    !pathname.startsWith('/converter') && !pathname.startsWith('/practice');
 
   const handleGlobalMidiDrop = async (file: File) => {
     if (openingDroppedMidi) return;

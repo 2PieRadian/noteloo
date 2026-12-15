@@ -12,6 +12,7 @@ import { DashboardPage } from './pages/DashboardPage.js';
 import { ConverterPage } from './pages/ConverterPage.js';
 import { LivePage } from './pages/LivePage.js';
 import { LoginPage } from './pages/LoginPage.js';
+import { PracticePage } from './pages/PracticePage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { SignupPage } from './pages/SignupPage.js';
 import { StudioPage } from './pages/StudioPage.js';
@@ -142,6 +143,16 @@ export function App(): React.JSX.Element {
                   <RequireAuth>
                     <AppShell>
                       <LivePage />
+                    </AppShell>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/practice"
+                element={
+                  <RequireAuth>
+                    <AppShell>
+                      <PracticePage />
                     </AppShell>
                   </RequireAuth>
                 }

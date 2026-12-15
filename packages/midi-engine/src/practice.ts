@@ -1091,7 +1091,7 @@ export class PracticeSessionEngine {
     } else {
       // Play-Along Mode: continuous playback, never waits for user input
       const rate = Math.max(0.25, playbackRate);
-      let nextTime =
+      const nextTime =
         typeof externalSongTime === 'number'
           ? externalSongTime
           : this.songTime + safeDt * rate;

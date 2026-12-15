@@ -2382,7 +2382,9 @@ describe('Export Progress, Accurate ETA & Rendering Optimizations', () => {
 describe('Platform Dynamic Color Theme & Engineering Blogs', () => {
   it('sanitizes platform color themes and derives complete CSS variable maps for all presets', () => {
     expect(PLATFORM_THEME_COLOR_FIELDS).toHaveLength(11);
-    expect(PLATFORM_THEME_PRESETS.length).toBeGreaterThanOrEqual(6);
+    expect(PLATFORM_THEME_PRESETS).toHaveLength(20);
+    expect(PLATFORM_THEME_PRESETS.some((p) => p.id === 'emerald-synth')).toBe(false);
+    expect(PLATFORM_THEME_PRESETS.some((p) => p.id === 'oceanic-cobalt')).toBe(false);
 
     expect(normalizePlatformHex('8b5cf6', '#000000')).toBe('#8B5CF6');
     expect(normalizePlatformHex('#abc', '#000000')).toBe('#AABBCC');
