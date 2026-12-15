@@ -243,7 +243,7 @@ export function DashboardPage(): React.JSX.Element {
       />
 
       {/* Welcome & Primary Studio Actions */}
-      <section className="flex flex-col justify-between gap-5 rounded-2xl border border-[#292933] bg-[#121216] p-6 md:flex-row md:items-center">
+      <section className="flex flex-col gap-5 rounded-2xl border border-[#292933] bg-[#121216] p-6">
         <div className="space-y-1">
           <p className="text-xs font-medium uppercase tracking-wider text-[#22D3EE]">
             Noteloo Studio Workspace
