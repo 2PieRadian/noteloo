@@ -14,15 +14,19 @@ const TOKEN_MAP = [
   { hexes: [], rgb: '11 11 15', commaRgb: '11,\\s*11,\\s*15', varName: '--noteloo-background' },
   { hexes: [], rgb: '11 11 16', commaRgb: '11,\\s*11,\\s*16', varName: '--noteloo-background' },
 
-  { hexes: ['121216', '121218'], rgb: '18 18 22', commaRgb: '18,\\s*18,\\s*22', varName: '--noteloo-elevated' },
+  { hexes: ['121216', '121218', '16161c'], rgb: '18 18 22', commaRgb: '18,\\s*18,\\s*22', varName: '--noteloo-elevated' },
   { hexes: [], rgb: '18 18 24', commaRgb: '18,\\s*18,\\s*24', varName: '--noteloo-elevated' },
+  { hexes: [], rgb: '22 22 28', commaRgb: '22,\\s*22,\\s*28', varName: '--noteloo-elevated' },
 
-  { hexes: ['1c1c23'], rgb: '28 28 35', commaRgb: '28,\\s*28,\\s*35', varName: '--noteloo-panel' },
-  { hexes: ['252530', '23232d', '262631'], rgb: '37 37 48', commaRgb: '37,\\s*37,\\s*48', varName: '--noteloo-panel-hover' },
+  { hexes: ['1c1c23', '1c1c24'], rgb: '28 28 35', commaRgb: '28,\\s*28,\\s*35', varName: '--noteloo-panel' },
+  { hexes: [], rgb: '28 28 36', commaRgb: '28,\\s*28,\\s*36', varName: '--noteloo-panel' },
+  { hexes: ['252530', '23232d', '262631', '27272f'], rgb: '37 37 48', commaRgb: '37,\\s*37,\\s*48', varName: '--noteloo-panel-hover' },
   { hexes: [], rgb: '35 35 45', commaRgb: '35,\\s*35,\\s*45', varName: '--noteloo-panel-hover' },
   { hexes: [], rgb: '38 38 49', commaRgb: '38,\\s*38,\\s*49', varName: '--noteloo-panel-hover' },
+  { hexes: [], rgb: '39 39 47', commaRgb: '39,\\s*39,\\s*47', varName: '--noteloo-panel-hover' },
 
-  { hexes: ['292933'], rgb: '41 41 51', commaRgb: '41,\\s*41,\\s*51', varName: '--noteloo-border' },
+  { hexes: ['292933', '24242e'], rgb: '41 41 51', commaRgb: '41,\\s*41,\\s*51', varName: '--noteloo-border' },
+  { hexes: [], rgb: '36 36 46', commaRgb: '36,\\s*36,\\s*46', varName: '--noteloo-border' },
   { hexes: ['3f3f4e', '3f3f46'], rgb: '63 63 78', commaRgb: '63,\\s*63,\\s*78', varName: '--noteloo-border-hover' },
   { hexes: [], rgb: '63 63 70', commaRgb: '63,\\s*63,\\s*70', varName: '--noteloo-border-hover' },
 
@@ -34,7 +38,8 @@ const TOKEN_MAP = [
   { hexes: [], rgb: '82 82 91', commaRgb: '82,\\s*82,\\s*91', varName: '--noteloo-text-muted' },
 
   { hexes: ['22c55e'], rgb: '34 197 94', commaRgb: '34,\\s*197,\\s*94', varName: '--noteloo-success' },
-  { hexes: ['86efac'], rgb: '134 239 172', commaRgb: '134,\\s*239,\\s*172', varName: '--noteloo-success-soft' },
+  { hexes: ['86efac', '4ade80'], rgb: '134 239 172', commaRgb: '134,\\s*239,\\s*172', varName: '--noteloo-success-soft' },
+  { hexes: [], rgb: '74 222 128', commaRgb: '74,\\s*222,\\s*128', varName: '--noteloo-success-soft' },
 
   { hexes: ['f59e0b'], rgb: '245 158 11', commaRgb: '245,\\s*158,\\s*11', varName: '--noteloo-warning' },
   { hexes: ['fcd34d'], rgb: '252 211 77', commaRgb: '252,\\s*211,\\s*77', varName: '--noteloo-warning-soft' },

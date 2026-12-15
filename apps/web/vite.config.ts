@@ -1,8 +1,14 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { extname, resolve, sep } from 'node:path';
 import { sentryVitePlugin } from '@sentry/bundler-plugins/vite';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+
+const require = createRequire(import.meta.url);
+const postcssConfigPath = resolve(__dirname, 'postcss.config.cjs');
+delete require.cache[postcssConfigPath];
+const postcssConfig = require(postcssConfigPath) as { plugins: unknown[] };
 
 /**
  * Serves files under `public/samples/` with full percent-decoding (e.g. `%23` -> `#`
@@ -100,6 +106,9 @@ export default defineConfig(({ mode }) => {
   const uploadSourcemaps = mode === 'production' && Boolean(sentryAuthToken);
 
   return {
+    css: {
+      postcss: postcssConfig as never,
+    },
     plugins: [
       publicSamplesDecodePlugin(),
       react(),
