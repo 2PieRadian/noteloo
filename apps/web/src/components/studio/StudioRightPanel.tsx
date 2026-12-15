@@ -20,6 +20,7 @@ import {
   cn,
 } from '@noteloo/ui';
 import { Camera, Globe, Layers, Piano, RotateCcw, Sun } from 'lucide-react';
+import { usePlatformTheme } from '../../lib/themeProvider.js';
 import { Background2DControls } from './Background2DControls.js';
 import {
   ColorRow,
@@ -99,6 +100,7 @@ function PanelHeader({
 }
 
 export function StudioRightPanel(): React.JSX.Element {
+  const { colors: themeColors } = usePlatformTheme();
   const project = useStudioStore((s) => s.project);
   const selection = useStudioStore((s) => s.selection);
   const viewportSize = useStudioStore((s) => s.viewportSize);
@@ -659,11 +661,11 @@ export function StudioRightPanel(): React.JSX.Element {
                                       solidWhiteKeyColor:
                                         scene.notes.solidWhiteKeyColor ??
                                         scene.notes.solidColor ??
-                                        '#EF4444',
+                                        themeColors.primary,
                                       solidBlackKeyColor:
                                         scene.notes.solidBlackKeyColor ??
                                         scene.notes.solidColor ??
-                                        '#EF4444',
+                                        themeColors.primary,
                                     }
                                   : { solidSplitByKeyType: false },
                               )
@@ -677,7 +679,7 @@ export function StudioRightPanel(): React.JSX.Element {
                                 value={
                                   scene.notes.solidWhiteKeyColor ??
                                   scene.notes.solidColor ??
-                                  '#EF4444'
+                                  themeColors.primary
                                 }
                                 onChange={(v) => updateNotes({ solidWhiteKeyColor: v })}
                               />
@@ -687,7 +689,7 @@ export function StudioRightPanel(): React.JSX.Element {
                                 value={
                                   scene.notes.solidBlackKeyColor ??
                                   scene.notes.solidColor ??
-                                  '#EF4444'
+                                  themeColors.primary
                                 }
                                 onChange={(v) => updateNotes({ solidBlackKeyColor: v })}
                               />
@@ -696,7 +698,7 @@ export function StudioRightPanel(): React.JSX.Element {
                             <ColorRow
                               label="Rectangle Color"
                               tooltip="Sets the main color of all falling note bars."
-                              value={scene.notes.solidColor ?? '#EF4444'}
+                              value={scene.notes.solidColor ?? themeColors.primary}
                               onChange={(v) => updateNotes({ solidColor: v })}
                             />
                           )}

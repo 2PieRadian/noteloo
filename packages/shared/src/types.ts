@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { QualityLevel } from './designTokens.js';
+import type { PlatformThemeColors, QualityLevel } from './designTokens.js';
 
 // ==========================================
 // MIDI DOMAIN
@@ -263,6 +263,34 @@ export function syncScenePressedKeyColors(
       accentGlowColor: nextRight,
     },
   };
+}
+
+/** Applies active platform theme colors to default falling note colors and un-customized key highlights. */
+export function applyPlatformThemeToSceneConfig(
+  scene: StudioSceneConfig,
+  theme: Pick<PlatformThemeColors, 'primary' | 'secondary'>,
+): StudioSceneConfig {
+  const withNotes: StudioSceneConfig = {
+    ...scene,
+    piano: {
+      ...scene.piano,
+      whiteKeyPressedColor: theme.primary,
+      blackKeyPressedColor: theme.primary,
+    },
+    notes: {
+      ...scene.notes,
+      solidColor: theme.primary,
+      rightHandColor: theme.primary,
+      leftHandColor: theme.secondary,
+      ...(scene.notes.solidSplitByKeyType
+        ? {
+            solidWhiteKeyColor: theme.primary,
+            solidBlackKeyColor: theme.secondary,
+          }
+        : {}),
+    },
+  };
+  return syncScenePressedKeyColors(withNotes);
 }
 
 export const CameraProjectionSchema = z.enum(['perspective', 'orthographic', '2d']);

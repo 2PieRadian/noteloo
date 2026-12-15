@@ -12,6 +12,7 @@ import {
   PLATFORM_THEME_COLOR_FIELDS,
   PLATFORM_THEME_PRESETS,
   PianoConfigSchema,
+  applyPlatformThemeToSceneConfig,
   buildDemoMidiBytes,
   buildTrackGainAutomation,
   computeMidiAcousticEndTime,
@@ -2410,6 +2411,21 @@ describe('Platform Dynamic Color Theme & Engineering Blogs', () => {
       expect(vars['--noteloo-primary-soft']).toMatch(/^#[0-9A-F]{6}$/);
       expect(vars['--primary']).toMatch(/^\d+ \d+% \d+%$/);
     }
+
+    const crimson = PLATFORM_THEME_PRESETS.find((p) => p.id === 'crimson-studio')!;
+    const themedProject = createBlankLocalProject('local-user', crimson.colors);
+    expect(themedProject.scene.notes.solidColor).toBe(crimson.colors.primary);
+    expect(themedProject.scene.notes.rightHandColor).toBe(crimson.colors.primary);
+    expect(themedProject.scene.notes.leftHandColor).toBe(crimson.colors.secondary);
+    expect(themedProject.scene.piano.accentGlowColor).toBe(crimson.colors.primary);
+
+    const directThemed = applyPlatformThemeToSceneConfig(structuredClone(DEFAULT_SCENE_CONFIG), {
+      primary: '#1DB954',
+      secondary: '#2DD4BF',
+    });
+    expect(directThemed.notes.solidColor).toBe('#1DB954');
+    expect(directThemed.notes.rightHandColor).toBe('#1DB954');
+    expect(directThemed.notes.leftHandColor).toBe('#2DD4BF');
   });
 
   it('ships valid plain-English engineering blog posts with existing covers and zero code snippets', () => {

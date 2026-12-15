@@ -1,12 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   DEFAULT_PLATFORM_THEME_COLORS,
+  DEFAULT_SCENE_CONFIG,
   PLATFORM_THEME_PRESETS,
+  applyPlatformThemeToSceneConfig,
   derivePlatformThemeCssVars,
   normalizePlatformHex,
   sanitizePlatformThemeColors,
   type PlatformThemeColorKey,
   type PlatformThemeColors,
+  type StudioSceneConfig,
 } from '@noteloo/shared';
 
 export const PLATFORM_THEME_STORAGE_KEY = 'noteloo:platform-theme-colors:v1';
@@ -38,6 +41,13 @@ export function initPlatformThemeFromStorage(): PlatformThemeColors {
   const colors = loadStoredPlatformThemeColors();
   applyPlatformThemeColorsToDocument(colors);
   return colors;
+}
+
+export function createThemedDefaultSceneConfig(): StudioSceneConfig {
+  return applyPlatformThemeToSceneConfig(
+    structuredClone(DEFAULT_SCENE_CONFIG),
+    loadStoredPlatformThemeColors(),
+  );
 }
 
 interface PlatformThemeContextValue {

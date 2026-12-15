@@ -51,6 +51,7 @@ import {
 import { createApiClient, ApiError } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
 import { formatMidiImportError, parseLocalMidiFile } from '../lib/midiImport.js';
+import { createThemedDefaultSceneConfig } from '../lib/themeProvider.js';
 import { notifyToast } from '../lib/toast.js';
 
 function formatDuration(sec: number): string {
@@ -160,6 +161,7 @@ export function DashboardPage(): React.JSX.Element {
         title: parsed.name,
         duration: Math.ceil(parsed.duration + 2),
         midi: parsed,
+        scene: createThemedDefaultSceneConfig(),
       });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -182,6 +184,7 @@ export function DashboardPage(): React.JSX.Element {
       description: spec.description,
       duration: Math.ceil(parsed.duration + 2),
       midi: parsed,
+      scene: createThemedDefaultSceneConfig(),
     });
   };
 

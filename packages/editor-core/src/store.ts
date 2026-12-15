@@ -2,6 +2,7 @@ import { createEffectInstance } from '@noteloo/effects-engine';
 import {
   DEFAULT_EXPORT_SETTINGS,
   DEFAULT_SCENE_CONFIG,
+  applyPlatformThemeToSceneConfig,
   repairMidiTextEncoding,
   syncScenePressedKeyColors,
   type AudioEngineConfig,
@@ -16,6 +17,7 @@ import {
   type LightingConfig,
   type ParsedMidi,
   type PianoConfig,
+  type PlatformThemeColors,
   type ProjectDocument,
   type QualityLevel,
   type StudioSceneConfig,
@@ -881,9 +883,15 @@ export const useStudioStore = create<StudioStoreState>((set, get) => ({
   },
 }));
 
-export function createBlankLocalProject(userId = 'local-user'): ProjectDocument {
+export function createBlankLocalProject(
+  userId = 'local-user',
+  themeColors?: Pick<PlatformThemeColors, 'primary' | 'secondary'>,
+): ProjectDocument {
   const now = new Date().toISOString();
-  const scene = structuredClone(DEFAULT_SCENE_CONFIG);
+  const baseScene = structuredClone(DEFAULT_SCENE_CONFIG);
+  const scene = themeColors
+    ? applyPlatformThemeToSceneConfig(baseScene, themeColors)
+    : baseScene;
   return {
     id: `local-${Date.now()}`,
     userId,

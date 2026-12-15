@@ -11,6 +11,7 @@ import {
 } from '@noteloo/midi-engine';
 import {
   DEFAULT_SCENE_CONFIG,
+  applyPlatformThemeToSceneConfig,
   type AudioEngineConfig,
   type BackgroundImageFit,
   type LiveRecording,
@@ -54,6 +55,7 @@ import { LiveSavedRecordingsTab } from '../components/live/LiveSavedRecordingsTa
 import { Background2DControls, type Background2DPatch } from '../components/studio/Background2DControls.js';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
+import { usePlatformTheme } from '../lib/themeProvider.js';
 import { notifyToast } from '../lib/toast.js';
 
 // QWERTY keyboard mapping centered on C4 (MIDI 60)
@@ -81,6 +83,7 @@ const ON_SCREEN_KEYS = Array.from({ length: 17 }, (_, i) => 60 + i); // C4..E5
 
 export function LivePage(): React.JSX.Element {
   const { getToken } = useNotelooAuth();
+  const { colors: themeColors } = usePlatformTheme();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -281,7 +284,7 @@ export function LivePage(): React.JSX.Element {
     const container = containerRef.current;
     if (!canvas || !container) return;
 
-    const sceneCfg = structuredClone(DEFAULT_SCENE_CONFIG);
+    const sceneCfg = applyPlatformThemeToSceneConfig(structuredClone(DEFAULT_SCENE_CONFIG), themeColors);
     sceneCfg.piano.model = pianoModel;
     sceneCfg.camera.projection = liveViewMode === '3d' ? 'perspective' : '2d';
     sceneCfg.piano.keyCount2D = liveViewMode === '2d-61' ? 61 : 88;
@@ -332,7 +335,7 @@ export function LivePage(): React.JSX.Element {
   useEffect(() => {
     const renderer = rendererRef.current;
     if (!renderer) return;
-    const sceneCfg = structuredClone(DEFAULT_SCENE_CONFIG);
+    const sceneCfg = applyPlatformThemeToSceneConfig(structuredClone(DEFAULT_SCENE_CONFIG), themeColors);
     sceneCfg.piano.model = pianoModel;
     sceneCfg.camera.projection = liveViewMode === '3d' ? 'perspective' : '2d';
     sceneCfg.piano.keyCount2D = liveViewMode === '2d-61' ? 61 : 88;
@@ -356,6 +359,7 @@ export function LivePage(): React.JSX.Element {
     bg2DImageUrl,
     bg2DImageOpacity,
     bg2DImageFit,
+    themeColors,
   ]);
 
   useEffect(() => {
@@ -547,7 +551,7 @@ export function LivePage(): React.JSX.Element {
 
   const handleOpenRecordingInStudio = async (recording: LiveRecording) => {
     try {
-      const scene = structuredClone(DEFAULT_SCENE_CONFIG);
+      const scene = applyPlatformThemeToSceneConfig(structuredClone(DEFAULT_SCENE_CONFIG), themeColors);
       scene.piano.model = recording.pianoModel ?? 'concert-grand';
       scene.audio.preset = recording.audioPreset ?? DEFAULT_SCENE_CONFIG.audio.preset;
       const project = await api.createProject({
@@ -590,7 +594,7 @@ export function LivePage(): React.JSX.Element {
         return;
       }
 
-      const scene = structuredClone(DEFAULT_SCENE_CONFIG);
+      const scene = applyPlatformThemeToSceneConfig(structuredClone(DEFAULT_SCENE_CONFIG), themeColors);
       scene.piano.model = pianoModel;
       scene.audio.preset = audioPreset;
       const project = await api.createProject({

@@ -29,6 +29,7 @@ import {
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
 import { formatMidiImportError, parseLocalMidiFile } from '../lib/midiImport.js';
+import { loadStoredPlatformThemeColors } from '../lib/themeProvider.js';
 import { notifyToast } from '../lib/toast.js';
 import { MidiDropOverlay, useWindowMidiDrop } from '../components/MidiDropOverlay.js';
 import { ExportStudioModal } from '../components/studio/ExportStudioModal.js';
@@ -159,7 +160,10 @@ export function StudioPage(): React.JSX.Element {
       setLoading(true);
       try {
         if (routeKey === '__new__') {
-          const blank = createBlankLocalProject(userIdRef.current ?? 'local-user');
+          const blank = createBlankLocalProject(
+            userIdRef.current ?? 'local-user',
+            loadStoredPlatformThemeColors(),
+          );
           if (!cancelled) {
             loadedRouteKeyRef.current = routeKey;
             loadProject(blank);
@@ -174,7 +178,10 @@ export function StudioPage(): React.JSX.Element {
       } catch (err) {
         if (!cancelled) {
           loadedRouteKeyRef.current = routeKey;
-          const fallback = createBlankLocalProject(userIdRef.current ?? 'local-user');
+          const fallback = createBlankLocalProject(
+            userIdRef.current ?? 'local-user',
+            loadStoredPlatformThemeColors(),
+          );
           loadProject(fallback);
           const reason = err instanceof Error ? err.message : 'Check API connection to sync.';
           notifyToast('Opened local studio session', {

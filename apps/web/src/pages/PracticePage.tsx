@@ -25,6 +25,7 @@ import {
 } from '@noteloo/midi-engine';
 import {
   DEFAULT_SCENE_CONFIG,
+  applyPlatformThemeToSceneConfig,
   type AudioEngineConfig,
   type BackgroundImageFit,
   type FallingNotesConfig,
@@ -88,6 +89,7 @@ import {
 } from '../components/studio/Background2DControls.js';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
+import { usePlatformTheme } from '../lib/themeProvider.js';
 import { notifyToast } from '../lib/toast.js';
 
 // QWERTY piano offsets relative to octave base (default C4 = MIDI 60)
@@ -175,6 +177,7 @@ const EMPTY_STATS: PracticeStats = {
 
 export function PracticePage(): React.JSX.Element {
   const { isLoaded, isSignedIn, user, getToken } = useNotelooAuth();
+  const { colors: themeColors } = usePlatformTheme();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -495,15 +498,13 @@ export function PracticePage(): React.JSX.Element {
 
   // Build 2D-only Scene Config helper
   const build2DSceneConfig = useCallback(() => {
-    const cfg = structuredClone(DEFAULT_SCENE_CONFIG);
+    const cfg = applyPlatformThemeToSceneConfig(structuredClone(DEFAULT_SCENE_CONFIG), themeColors);
     cfg.camera.projection = '2d';
     cfg.piano.keyCount2D = keyCount;
     cfg.piano.keyHeight2D = keyHeight2D;
     cfg.piano.keyPressGlow2D = true;
     cfg.notes.fallSpeed = fallSpeed;
     cfg.notes.colorMode = noteColorMode;
-    cfg.notes.leftHandColor = '#22D3EE';
-    cfg.notes.rightHandColor = '#8B5CF6';
     cfg.notes.borderWidth = 1.4;
     cfg.notes.borderRadius = 4;
     cfg.notes.whiteKeyBorderRadius = 4;
@@ -524,6 +525,7 @@ export function PracticePage(): React.JSX.Element {
     bg2DImageUrl,
     bg2DImageOpacity,
     bg2DImageFit,
+    themeColors,
   ]);
 
   // Mount 2D NotelooSceneRenderer once & run 60 FPS practice simulation loop
