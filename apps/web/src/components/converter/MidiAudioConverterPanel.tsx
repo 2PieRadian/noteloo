@@ -5,6 +5,7 @@ import {
   AUDIO_EXPORT_FORMATS,
   convertMidiToAudioFormats,
   detectAudioFormatSupport,
+  formatTimingMs,
   type AudioConversionProgressEvent,
   type AudioConversionResult,
   type ConvertedAudioArtifact,
@@ -26,7 +27,6 @@ import {
   Button,
   Input,
   Label,
-  Progress,
   Select,
   SelectContent,
   SelectItem,
@@ -39,7 +39,6 @@ import {
 import {
   CheckCircle2,
   Download,
-  Loader2,
   Music2,
   Pause,
   Play,
@@ -50,6 +49,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { notifyToast } from '../../lib/toast.js';
+import { ExportProgressCard, ExportTimingBreakdownCard } from '../studio/ExportProgressCard.js';
 
 interface ArtifactWithUrl {
   artifact: ConvertedAudioArtifact;
@@ -146,6 +146,7 @@ export interface MidiAudioConverterPanelProps {
   onAudioConfigChange: (patch: Partial<AudioEngineConfig>) => void;
   onToggleTrackMute?: (trackIndex: number) => void;
   onToggleTrackSolo?: (trackIndex: number) => void;
+  onConvertingChange?: (converting: boolean) => void;
   compact?: boolean;
   defaultFormats?: AudioExportFormat[];
 }
@@ -157,6 +158,7 @@ export function MidiAudioConverterPanel({
   onAudioConfigChange,
   onToggleTrackMute,
   onToggleTrackSolo,
+  onConvertingChange,
   compact = false,
   defaultFormats,
 }: MidiAudioConverterPanelProps): React.JSX.Element {
@@ -169,11 +171,16 @@ export function MidiAudioConverterPanel({
   );
   const [converting, setConverting] = useState(false);
   const [progress, setProgress] = useState<AudioConversionProgressEvent | null>(null);
+  const [conversionStartedAtMs, setConversionStartedAtMs] = useState<number>(0);
   const [result, setResult] = useState<AudioConversionResult | null>(null);
   const [artifactUrls, setArtifactUrls] = useState<ArtifactWithUrl[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showAdvancedTone, setShowAdvancedTone] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    onConvertingChange?.(converting);
+  }, [converting, onConvertingChange]);
 
   // Live preview audio engine
   const previewEngine = useMemo(() => new PianoAudioEngine(), []);
@@ -322,6 +329,20 @@ export function MidiAudioConverterPanel({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    setConversionStartedAtMs(globalThis.performance.now());
+    setProgress({
+      phase: 'preparing',
+      percent: 0,
+      completedFormats: 0,
+      totalFormats: settings.formats.length,
+      message: 'Starting studio audio conversion...',
+      stageLabel: 'Initialize audio pipeline',
+      detail: 'Starting studio audio conversion...',
+      elapsedMs: 0,
+      estimatedRemainingSec: null,
+      etaScope: null,
+      stages: [],
+    });
     setConverting(true);
 
     try {
@@ -339,7 +360,7 @@ export function MidiAudioConverterPanel({
       setArtifactUrls(urls);
 
       notifyToast('Audio conversion complete', {
-        description: `Generated ${conversion.artifacts.map((a) => a.format.toUpperCase()).join(', ')}`,
+        description: `Generated ${conversion.artifacts.map((a) => a.format.toUpperCase()).join(', ')} in ${formatTimingMs(conversion.timings.totalDurationMs)}`,
         variant: 'success',
       });
     } catch (err) {
@@ -907,16 +928,7 @@ export function MidiAudioConverterPanel({
             </div>
 
             {converting && progress && (
-              <div className="space-y-2 rounded-lg border border-[#292933] bg-[#09090B] p-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-2 text-[#E4E4E7]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8B5CF6]" />
-                    {progress.message}
-                  </span>
-                  <span className="font-mono text-[#22D3EE]">{progress.percent}%</span>
-                </div>
-                <Progress value={progress.percent} />
-              </div>
+              <ExportProgressCard progress={progress} startedAtMs={conversionStartedAtMs} />
             )}
 
             {errorMsg && (
@@ -943,7 +955,7 @@ export function MidiAudioConverterPanel({
               </Badge>
               <span className="font-mono text-[11px] text-[#A1A1AA]">
                 {result.masterDurationSec.toFixed(1)}s • Peak {result.peakDb} dBFS • RMS{' '}
-                {result.rmsDb} dBFS
+                {result.rmsDb} dBFS • {formatTimingMs(result.timings.totalDurationMs)}
               </span>
             </div>
 
@@ -954,6 +966,8 @@ export function MidiAudioConverterPanel({
               </Button>
             )}
           </div>
+
+          <ExportTimingBreakdownCard summary={result.timings} />
 
           <div className="space-y-2">
             {artifactUrls.map(({ artifact, url }) => (

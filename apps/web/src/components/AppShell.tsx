@@ -12,6 +12,8 @@ import {
   X,
   Radio,
   FileAudio,
+  BookOpen,
+  Palette,
 } from 'lucide-react';
 import {
   Button,
@@ -34,6 +36,7 @@ const NAV_ITEMS = [
   { to: '/studio/new', label: 'MIDI Studio', icon: Piano },
   { to: '/converter', label: 'MIDI to Audio', icon: FileAudio },
   { to: '/live', label: 'Live MIDI', icon: Radio },
+  { to: '/blogs', label: 'Blogs', icon: BookOpen },
   { to: '/settings', label: 'Settings', icon: Settings },
 ];
 
@@ -148,6 +151,11 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
               >
                 <UserButton.MenuItems>
                   <UserButton.Action
+                    label="Appearance & Colors"
+                    labelIcon={<Palette className="h-3.5 w-3.5" />}
+                    onClick={() => navigate('/settings/appearance')}
+                  />
+                  <UserButton.Action
                     label="Profile & Account"
                     labelIcon={<Settings className="h-3.5 w-3.5" />}
                     onClick={() => navigate('/settings/profile')}
@@ -186,6 +194,10 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-52">
+              <DropdownMenuItem onClick={() => navigate('/settings/appearance')}>
+                <Palette className="h-3.5 w-3.5" />
+                Appearance & Colors
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={() => navigate('/settings/profile')}>
                 <Settings className="h-3.5 w-3.5" />
                 Profile & Account

@@ -33,18 +33,18 @@ export const NotelooLogo: React.FC<NotelooLogoProps> = ({
           width="34"
           height="34"
           rx="9"
-          fill="#121216"
-          stroke="#292933"
+          fill="var(--noteloo-elevated, #121216)"
+          stroke="var(--noteloo-border, #292933)"
           strokeWidth="1.5"
         />
         {/* Rising musical bars / stylized piano keys in motion */}
-        <rect x="7" y="15" width="4" height="13" rx="2" fill="#E4E4E7" />
-        <rect x="13" y="10" width="4" height="18" rx="2" fill="#8B5CF6" />
-        <rect x="19" y="7" width="4" height="21" rx="2" fill="#22D3EE" />
-        <rect x="25" y="13" width="4" height="15" rx="2" fill="#E4E4E7" />
+        <rect x="7" y="15" width="4" height="13" rx="2" fill="var(--noteloo-text-primary, #E4E4E7)" />
+        <rect x="13" y="10" width="4" height="18" rx="2" fill="var(--noteloo-primary, #8B5CF6)" />
+        <rect x="19" y="7" width="4" height="21" rx="2" fill="var(--noteloo-secondary, #22D3EE)" />
+        <rect x="25" y="13" width="4" height="15" rx="2" fill="var(--noteloo-text-primary, #E4E4E7)" />
         {/* Sharp key bridge */}
-        <rect x="11" y="21" width="3" height="6" rx="1" fill="#09090B" />
-        <rect x="22" y="21" width="3" height="6" rx="1" fill="#09090B" />
+        <rect x="11" y="21" width="3" height="6" rx="1" fill="var(--noteloo-background, #09090B)" />
+        <rect x="22" y="21" width="3" height="6" rx="1" fill="var(--noteloo-background, #09090B)" />
       </svg>
       {showWordmark && (
         <span

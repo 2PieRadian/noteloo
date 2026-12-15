@@ -4,7 +4,7 @@
 
 .noteloo-timeline-scroll {
   scrollbar-width: thin;
-  scrollbar-color: #292933 transparent;
+  scrollbar-color: var(--noteloo-border) transparent;
 }
 
 .noteloo-timeline-scroll::-webkit-scrollbar {
@@ -17,14 +17,23 @@
 }
 
 .noteloo-timeline-scroll::-webkit-scrollbar-thumb {
-  background: #292933;
+  background: var(--noteloo-border);
   border-radius: 9999px;
 }
 
 .noteloo-timeline-scroll::-webkit-scrollbar-thumb:hover {
-  background: #3f3f4e;
+  background: var(--noteloo-border-hover);
 }
 
 .noteloo-timeline-scroll::-webkit-scrollbar-corner {
   background: transparent;
+}
+
+/* Subtle dotted editorial header pattern (Magic UI Blog style) */
+.noteloo-blog-dots {
+  background-image: radial-gradient(
+    rgb(var(--noteloo-text-secondary-rgb) / 0.16) 1px,
+    transparent 1px
+  );
+  background-size: 16px 16px;
 }

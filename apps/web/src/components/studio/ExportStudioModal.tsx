@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useStudioStore } from '@noteloo/editor-core';
 import {
   Badge,
@@ -23,10 +23,12 @@ export function ExportStudioModal({
   open,
   onOpenChange,
   defaultTab = 'video',
+  onExportingChange,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultTab?: ExportHubTab;
+  onExportingChange?: (exporting: boolean) => void;
 }): React.JSX.Element {
   const project = useStudioStore((s) => s.project);
   const updateAudio = useStudioStore((s) => s.updateAudio);
@@ -35,6 +37,12 @@ export function ExportStudioModal({
 
   const [activeTab, setActiveTab] = useState<ExportHubTab>(defaultTab);
   const [videoRendering, setVideoRendering] = useState(false);
+  const [audioConverting, setAudioConverting] = useState(false);
+  const busy = videoRendering || audioConverting;
+
+  useEffect(() => {
+    onExportingChange?.(busy);
+  }, [busy, onExportingChange]);
 
   if (!project) return <div />;
 
@@ -42,7 +50,7 @@ export function ExportStudioModal({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (videoRendering && !next) return;
+        if (busy && !next) return;
         onOpenChange(next);
       }}
     >
@@ -71,7 +79,7 @@ export function ExportStudioModal({
         <Tabs
           value={activeTab}
           onValueChange={(v) => {
-            if (videoRendering) return;
+            if (busy) return;
             setActiveTab(v as ExportHubTab);
           }}
           className="space-y-4"
@@ -80,7 +88,7 @@ export function ExportStudioModal({
           <TabsList className="grid h-auto w-full grid-cols-3 gap-1.5 p-1.5">
             <TabsTrigger
               value="video"
-              disabled={videoRendering && activeTab !== 'video'}
+              disabled={busy && activeTab !== 'video'}
               className="flex flex-col items-start gap-0.5 rounded-md px-3 py-2 text-left"
             >
               <span className="flex items-center gap-1.5 text-xs font-semibold">
@@ -92,7 +100,7 @@ export function ExportStudioModal({
 
             <TabsTrigger
               value="audio"
-              disabled={videoRendering}
+              disabled={busy && activeTab !== 'audio'}
               className="flex flex-col items-start gap-0.5 rounded-md px-3 py-2 text-left"
             >
               <span className="flex items-center gap-1.5 text-xs font-semibold">
@@ -104,7 +112,7 @@ export function ExportStudioModal({
 
             <TabsTrigger
               value="midi"
-              disabled={videoRendering}
+              disabled={busy}
               className="flex flex-col items-start gap-0.5 rounded-md px-3 py-2 text-left"
             >
               <span className="flex items-center gap-1.5 text-xs font-semibold">
@@ -131,6 +139,7 @@ export function ExportStudioModal({
               onAudioConfigChange={updateAudio}
               onToggleTrackMute={toggleTrackMute}
               onToggleTrackSolo={toggleTrackSolo}
+              onConvertingChange={setAudioConverting}
               compact
               defaultFormats={['flac', 'mp3']}
             />

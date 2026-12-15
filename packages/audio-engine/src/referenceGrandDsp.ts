@@ -361,6 +361,28 @@ export function makePeakingCoeffs(
   return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
 }
 
+export function makeLowShelfCoeffs(
+  sampleRate: number,
+  freqHz: number,
+  gainDb: number,
+  slope = 0.7,
+): BiquadCoeffs {
+  const f0 = clamp(freqHz, 20, sampleRate * 0.45);
+  const A = Math.pow(10, gainDb / 40);
+  const w0 = (2 * Math.PI * f0) / sampleRate;
+  const cosw = Math.cos(w0);
+  const sinw = Math.sin(w0);
+  const alpha = (sinw / 2) * Math.sqrt(Math.max(0.01, (A + 1 / A) * (1 / slope - 1) + 2));
+  const sqA = 2 * Math.sqrt(A) * alpha;
+  const b0 = A * (A + 1 - (A - 1) * cosw + sqA);
+  const b1 = 2 * A * (A - 1 - (A + 1) * cosw);
+  const b2 = A * (A + 1 - (A - 1) * cosw - sqA);
+  const a0 = A + 1 + (A - 1) * cosw + sqA;
+  const a1 = -2 * (A - 1 + (A + 1) * cosw);
+  const a2 = A + 1 + (A - 1) * cosw - sqA;
+  return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+
 export function makeHighShelfCoeffs(
   sampleRate: number,
   freqHz: number,
@@ -381,6 +403,56 @@ export function makeHighShelfCoeffs(
   const a1 = 2 * (A - 1 - (A + 1) * cosw);
   const a2 = A + 1 - (A - 1) * cosw - sqA;
   return { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 };
+}
+
+const roomReverbIrCache = new Map<string, { left: Float32Array; right: Float32Array }>();
+
+/**
+ * Generates and caches a deterministic stereo room reverb impulse response in < 2 ms,
+ * avoiding Tone.Reverb's nested OfflineAudioContext overhead during offline exports.
+ */
+export function getCachedRoomReverbIr(
+  sampleRate: number,
+  decaySec: number,
+  preDelaySec: number,
+): { left: Float32Array; right: Float32Array } {
+  const safeDecay = clamp(decaySec, 0.05, 6);
+  const safePreDelay = clamp(preDelaySec, 0, 0.25);
+  const key = `${sampleRate}:${safeDecay.toFixed(3)}:${safePreDelay.toFixed(4)}`;
+  const cached = roomReverbIrCache.get(key);
+  if (cached) return cached;
+
+  const totalSec = safeDecay + safePreDelay;
+  const len = Math.max(256, Math.round(sampleRate * totalSec));
+  const preSamples = Math.min(len - 1, Math.round(sampleRate * safePreDelay));
+  const left = new Float32Array(len);
+  const right = new Float32Array(len);
+
+  // Tone.Reverb uses exponentialApproachValueAtTime(0, preDelay, decay) -> timeConstant = decay / 6.9
+  // (reaches -60 dB at `decay` seconds)
+  const tauSamples = Math.max(1, (sampleRate * safeDecay) / 6.907755);
+  const decayMult = Math.exp(-1 / tauSamples);
+
+  let seedL = 0x1a2b3c4d;
+  let seedR = 0x5e6f7a8b;
+  const fadeSamples = Math.min(len - preSamples, Math.round(sampleRate * 0.02));
+  let env = 1.0;
+
+  for (let i = preSamples; i < len; i++) {
+    seedL = (Math.imul(seedL, 1664525) + 1013904223) >>> 0;
+    seedR = (Math.imul(seedR, 1664525) + 1013904223) >>> 0;
+    const nL = (seedL / 0xffffffff) * 2 - 1;
+    const nR = (seedR / 0xffffffff) * 2 - 1;
+    const tailFade = i > len - fadeSamples ? (len - i) / Math.max(1, fadeSamples) : 1;
+    const w = env * tailFade;
+    left[i] = nL * w;
+    right[i] = nR * w;
+    env *= decayMult;
+  }
+
+  const ir = { left, right };
+  roomReverbIrCache.set(key, ir);
+  return ir;
 }
 
 export function applyBiquadInPlace(samples: Float32Array, c: BiquadCoeffs): void {

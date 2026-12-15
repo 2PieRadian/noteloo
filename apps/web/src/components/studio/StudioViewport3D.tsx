@@ -40,6 +40,7 @@ export interface StudioViewport3DProps {
   liveKeyVelocitiesRef?: React.MutableRefObject<Float32Array>;
   onTimeUiTick?: (sec: number) => void;
   seekRequestRef?: React.MutableRefObject<((sec: number) => void) | null>;
+  paused?: boolean;
 }
 
 export function StudioViewport3D({
@@ -47,6 +48,7 @@ export function StudioViewport3D({
   liveKeyVelocitiesRef,
   onTimeUiTick,
   seekRequestRef,
+  paused = false,
 }: StudioViewport3DProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -74,8 +76,10 @@ export function StudioViewport3D({
   // Mutable refs for zero-overhead 60fps loop
   const songTimeRef = useRef(0);
   const isPlayingRef = useRef(isPlaying);
+  const pausedRef = useRef(paused);
   const projectRef = useRef(project);
   const userCameraOverrideRef = useRef(false);
+  pausedRef.current = paused;
   const midiIndex = useMemo(
     () =>
       project?.midi
@@ -275,6 +279,10 @@ export function StudioViewport3D({
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
+      if (pausedRef.current) {
+        lastNow = now;
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
       lastNow = now;
 

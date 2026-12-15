@@ -936,6 +936,7 @@ export class NotelooSceneRenderer {
   private userInteracting = false;
   private pendingCameraCommit = false;
   private applyingConfig = false;
+  private readonly fixedPixelRatio: number | null = null;
   private lastControlsPos = new THREE.Vector3();
   private lastControlsTarget = new THREE.Vector3();
 
@@ -948,6 +949,8 @@ export class NotelooSceneRenderer {
     options?: {
       interactive?: boolean;
       preserveDrawingBuffer?: boolean;
+      fixedPixelRatio?: number;
+      initialQuality?: QualityLevel;
       onContextLost?: () => void;
       onContextRestored?: () => void;
       onUserCameraInteract?: () => void;
@@ -955,6 +958,13 @@ export class NotelooSceneRenderer {
     },
   ) {
     this.config = structuredClone(initialConfig);
+    if (options?.initialQuality) {
+      this.quality = options.initialQuality;
+    }
+    this.fixedPixelRatio =
+      typeof options?.fixedPixelRatio === 'number' && options.fixedPixelRatio > 0
+        ? options.fixedPixelRatio
+        : null;
     this.onContextLostCb = options?.onContextLost;
     this.onContextRestoredCb = options?.onContextRestored;
     this.onUserCameraInteractCb = options?.onUserCameraInteract;
@@ -980,9 +990,10 @@ export class NotelooSceneRenderer {
     });
     this.renderer.setSize(width, height, false);
     this.renderer.setPixelRatio(
-      typeof window !== 'undefined'
-        ? Math.min(window.devicePixelRatio || 1, QUALITY_PRESETS[this.quality].dpr)
-        : 1,
+      this.fixedPixelRatio ??
+        (typeof window !== 'undefined'
+          ? Math.min(window.devicePixelRatio || 1, QUALITY_PRESETS[this.quality].dpr)
+          : 1),
     );
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
@@ -1562,7 +1573,8 @@ export class NotelooSceneRenderer {
     this.quality = quality;
     const preset = QUALITY_PRESETS[quality];
     this.renderer.setPixelRatio(
-      typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, preset.dpr) : 1,
+      this.fixedPixelRatio ??
+        (typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, preset.dpr) : 1),
     );
     this.renderer.shadowMap.enabled = preset.shadows && this.config.lighting.enableShadows;
     this.stageFloor.visible = this.config.camera.projection !== '2d';

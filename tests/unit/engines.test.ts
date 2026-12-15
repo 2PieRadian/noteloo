@@ -1,26 +1,39 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AudioEngineConfigSchema,
   AudioExportSettingsSchema,
+  DEFAULT_PLATFORM_THEME_COLORS,
   DEFAULT_SCENE_CONFIG,
   DEMO_MIDI_CATALOG,
   EnvironmentConfigSchema,
   FallingNotesConfigSchema,
+  PLATFORM_THEME_COLOR_FIELDS,
+  PLATFORM_THEME_PRESETS,
   PianoConfigSchema,
   buildDemoMidiBytes,
   buildTrackGainAutomation,
   computeMidiAcousticEndTime,
+  derivePlatformThemeCssVars,
   hasMidiSustainPedalData,
   isAutoSustainHoldActive,
+  normalizePlatformHex,
   repairMidiTextEncoding,
   resolveKeyBorderRadii,
   resolveSolidNoteColor,
   resolveSustainedAudioNotes,
+  sanitizePlatformThemeColors,
   summarizeMidiPerformance,
+  type AudioExportSettings,
+  type Keyframe,
   type ParsedMidi,
 } from '@noteloo/shared';
+import {
+  BLOG_POSTS,
+  getAllBlogTagsWithCounts,
+  getBlogPostBySlug,
+} from '../../apps/web/src/content/blogPosts.js';
 import {
   MidiParseError,
   PIANO_61_KEYS,
@@ -78,12 +91,23 @@ import {
   resolvePressedKeyOpacity,
   resolveStudioFallingNoteTopY,
 } from '@noteloo/visual-engine';
-import { evaluateKeyframesAtTime, useStudioStore, createBlankLocalProject } from '@noteloo/editor-core';
+import {
+  createCompiledKeyframeEvaluator,
+  evaluateKeyframesAtTime,
+  useStudioStore,
+  createBlankLocalProject,
+} from '@noteloo/editor-core';
 import {
   AUDIO_EXPORT_FORMATS,
+  ExportPipelineTracker,
+  StageEtaEstimator,
+  convertMidiToAudioFormats,
   encodePcmChannelsToAudioArtifact,
   estimateExportSizeMb,
+  formatEtaSeconds,
+  formatTimingMs,
   resolveExportDimensions,
+  type AudioConversionProgressEvent,
 } from '@noteloo/render-engine';
 import {
   CONCERT_GRAND_ANCHOR_MIDIS,
@@ -92,8 +116,12 @@ import {
   SALAMANDER_SAMPLE_MAP,
   buildMetronomeAudioBufferBank,
   createSoftCeilingCurve,
+  decodeSalamanderWavPcm,
+  getCachedRoomReverbIr,
   getConcertGrandPcmBank,
   getRichGrandPcmBank,
+  putCachedSalamanderDecodedPcm,
+  renderMidiMasterAudio,
   softLimitSample,
   synthesizeMetronomeHit,
 } from '@noteloo/audio-engine';
@@ -2115,6 +2143,308 @@ describe('MIDI-to-Audio Faithful Expression & Multi-Format Encoding', () => {
     expect(bank.downbeats).toHaveLength(METRONOME_VARIANTS_PER_BEAT);
     expect(bank.regularBeats).toHaveLength(METRONOME_VARIANTS_PER_BEAT);
     expect(mockBuffers).toHaveLength(METRONOME_VARIANTS_PER_BEAT * 2);
+  });
+});
+
+describe('Export Progress, Accurate ETA & Rendering Optimizations', () => {
+  it('starts strictly at 0%, redistributes skipped stage weights, and tracks exact stage timings', () => {
+    const tracker = new ExportPipelineTracker(
+      [
+        { id: 'init', label: 'Initialize', weight: 10 },
+        { id: 'samples', label: 'Samples', weight: 20 },
+        { id: 'render', label: 'Render', weight: 60 },
+        { id: 'finalize', label: 'Finalize', weight: 10 },
+      ],
+      1000,
+    );
+
+    tracker.skipStage('samples', 'Skipped');
+    tracker.startStage('init', 'Starting...', 1000);
+    const snap0 = tracker.snapshot(1000);
+    expect(snap0.percent).toBe(0);
+    expect(snap0.elapsedMs).toBe(0);
+    expect(snap0.estimatedRemainingSec).toBeNull();
+
+    tracker.completeStage('init', 'Ready', 1200);
+    tracker.startStage('render', 'Frame 0/100', 1200);
+    tracker.updateStage('render', 0.5, {
+      detail: 'Frame 50/100',
+      estimatedRemainingSec: 5,
+      etaScope: 'overall',
+      atMs: 3200,
+    });
+    const snapMid = tracker.snapshot(3200);
+    // Active weights: 10 + 60 + 10 = 80; completed = 10 + 30 = 40 -> 50%
+    expect(snapMid.percent).toBe(50);
+    expect(snapMid.estimatedRemainingSec).toBe(5);
+    expect(snapMid.etaScope).toBe('overall');
+
+    // Progress must never regress even if a caller passes a lower stage progress
+    tracker.updateStage('render', 0.25, { atMs: 3300 });
+    expect(tracker.snapshot(3300).percent).toBeGreaterThanOrEqual(50);
+
+    tracker.completeStage('render', 'Done', 5200);
+    tracker.startStage('finalize', 'Writing MP4...', 5200);
+    tracker.completeStage('finalize', 'Saved', 5500);
+    const snapDone = tracker.completeAll('Export complete.', 5500);
+    expect(snapDone.percent).toBe(100);
+
+    const summary = tracker.buildSummary(5500);
+    expect(summary.totalDurationMs).toBe(4500);
+    expect(summary.stages.find((s) => s.id === 'init')?.durationMs).toBe(200);
+    expect(summary.stages.find((s) => s.id === 'samples')?.status).toBe('skipped');
+    expect(summary.stages.find((s) => s.id === 'render')?.durationMs).toBe(4000);
+    expect(summary.stages.find((s) => s.id === 'finalize')?.durationMs).toBe(300);
+  });
+
+  it('returns null ETA until warm-up completes and estimates steady linear throughput accurately', () => {
+    const est = new StageEtaEstimator({
+      startMs: 0,
+      minElapsedMs: 800,
+      minUnits: 10,
+      minFraction: 0.05,
+    });
+
+    expect(est.update(5, 100, 300)).toBeNull();
+    expect(est.update(9, 100, 750)).toBeNull();
+
+    const eta1 = est.update(20, 100, 1000);
+    expect(eta1).not.toBeNull();
+    expect(eta1!).toBeGreaterThan(3.2);
+    expect(eta1!).toBeLessThan(4.8);
+
+    const eta2 = est.update(50, 100, 2500);
+    expect(eta2).not.toBeNull();
+    expect(eta2!).toBeGreaterThan(2.0);
+    expect(eta2!).toBeLessThan(3.5);
+
+    expect(est.update(100, 100, 5000)).toBe(0);
+    expect(formatTimingMs(450)).toBe('450ms');
+    expect(formatTimingMs(12400)).toBe('12.4s');
+    expect(formatTimingMs(92000)).toBe('1m 32s');
+    expect(formatEtaSeconds(14.2)).toBe('~15s');
+    expect(formatEtaSeconds(125)).toBe('~2m 05s');
+  });
+
+  it('caches fast deterministic room reverb impulse responses', () => {
+    const ir1 = getCachedRoomReverbIr(48000, 1.25, 0.015);
+    const ir2 = getCachedRoomReverbIr(48000, 1.25, 0.015);
+    expect(ir1).toBe(ir2);
+    expect(ir1.left.length).toBeGreaterThan(48000);
+    expect(ir1.left[0]).toBe(0);
+    expect(ir1.right[100]).toBe(0);
+    let earlyEnergy = 0;
+    let lateEnergy = 0;
+    const pre = Math.round(48000 * 0.015);
+    for (let i = 0; i < 2000; i++) {
+      earlyEnergy += ir1.left[pre + i]! ** 2;
+      lateEnergy += ir1.left[ir1.left.length - 1 - i]! ** 2;
+    }
+    expect(earlyEnergy).toBeGreaterThan(lateEnergy * 100);
+  });
+
+  it('evaluates compiled keyframes identically to evaluateKeyframesAtTime', () => {
+    const kfs: Keyframe[] = [
+      { id: 'k1', time: 0, property: 'camera.fov', value: 42, easing: 'linear' },
+      { id: 'k2', time: 6, property: 'camera.fov', value: 66, easing: 'ease-in-out' },
+      { id: 'k3', time: 0, property: 'camera.position', value: [0, 8, 12], easing: 'linear' },
+      { id: 'k4', time: 4, property: 'camera.position', value: [6, 10, 14], easing: 'ease-out' },
+      { id: 'k5', time: 1, property: 'lighting.keyLightIntensity', value: 1.0, easing: 'linear' },
+      { id: 'k6', time: 5, property: 'lighting.keyLightIntensity', value: 2.6, easing: 'ease-in' },
+      { id: 'k7', time: 0, property: 'piano.keyHeight2D', value: 0.8, easing: 'linear' },
+      { id: 'k8', time: 6, property: 'piano.keyHeight2D', value: 1.6, easing: 'linear' },
+      { id: 'k9', time: 0, property: 'environment.background2DOpacity', value: 0.2, easing: 'linear' },
+      { id: 'k10', time: 6, property: 'environment.background2DOpacity', value: 0.9, easing: 'linear' },
+    ];
+
+    const compiled = createCompiledKeyframeEvaluator(DEFAULT_SCENE_CONFIG, kfs);
+    expect(compiled.hasKeyframes).toBe(true);
+    expect(compiled.hasCameraKeyframes).toBe(true);
+
+    for (const t of [0, 0.5, 1.25, 2.75, 4.0, 5.5, 6.0, 8.0, 2.0]) {
+      const ref = evaluateKeyframesAtTime(DEFAULT_SCENE_CONFIG, kfs, t);
+      const fast = compiled.evaluate(t);
+      expect(fast.camera.fov).toBeCloseTo(ref.camera.fov, 6);
+      expect(fast.camera.position[0]).toBeCloseTo(ref.camera.position[0], 6);
+      expect(fast.camera.position[1]).toBeCloseTo(ref.camera.position[1], 6);
+      expect(fast.camera.position[2]).toBeCloseTo(ref.camera.position[2], 6);
+      expect(fast.lighting.keyLightIntensity).toBeCloseTo(ref.lighting.keyLightIntensity, 6);
+      expect(fast.piano.keyHeight2D).toBeCloseTo(ref.piano.keyHeight2D, 6);
+      expect(fast.environment.background2DOpacity).toBeCloseTo(
+        ref.environment.background2DOpacity,
+        6,
+      );
+    }
+  });
+
+  it('encodes fast 16-bit, 24-bit, and 32-bit float WAV files accurately with chunk progress', async () => {
+    const sr = 48000;
+    const frames = 12000;
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) {
+      left[i] = Math.sin((2 * Math.PI * 440 * i) / sr) * 0.5;
+      right[i] = Math.cos((2 * Math.PI * 660 * i) / sr) * 0.4;
+    }
+
+    for (const bitDepth of [16, 24, 32] as const) {
+      let chunkCalls = 0;
+      const art = await encodePcmChannelsToAudioArtifact([left, right], sr, 'wav', {
+        title: `Fast Wav ${bitDepth}`,
+        bitDepth,
+        onChunkProgress: () => {
+          chunkCalls++;
+        },
+      });
+
+      expect(chunkCalls).toBeGreaterThan(0);
+      expect(art.format).toBe('wav');
+      expect(String.fromCharCode(...art.bytes.slice(0, 4))).toBe('RIFF');
+      expect(String.fromCharCode(...art.bytes.slice(8, 12))).toBe('WAVE');
+
+      const decoded = decodeSalamanderWavPcm(
+        art.bytes.buffer.slice(art.bytes.byteOffset, art.bytes.byteOffset + art.bytes.byteLength),
+      );
+      expect(decoded).not.toBeNull();
+      expect(decoded!.length).toBe(frames);
+      expect(decoded!.sampleRate).toBe(sr);
+      expect(decoded!.channels[0]![500]).toBeCloseTo(left[500]!, bitDepth === 16 ? 3 : 5);
+      expect(decoded!.channels[1]![500]).toBeCloseTo(right[500]!, bitDepth === 16 ? 3 : 5);
+    }
+  });
+
+  it('renders Salamander offline audio directly with monotonic 0..100% progress, full stage timings, and cancellation', async () => {
+    const rawWav = readFileSync(
+      resolve(process.cwd(), 'apps/web/public/samples/salamander/48khz24bit/C4v8.wav'),
+    );
+    const decodedC4 = decodeSalamanderWavPcm(
+      rawWav.buffer.slice(rawWav.byteOffset, rawWav.byteOffset + rawWav.byteLength),
+    );
+    expect(decodedC4).not.toBeNull();
+    putCachedSalamanderDecodedPcm('48khz24bit/C4v8.wav', decodedC4!);
+
+    const demoBytes = buildDemoMidiBytes('demo-midnight-nocturne');
+    const midi = parseMidiArrayBuffer(demoBytes.buffer.slice(0) as ArrayBuffer, 'nocturne.mid');
+
+    const events: AudioConversionProgressEvent[] = [];
+    const settings: AudioExportSettings = {
+      formats: ['wav'],
+      sampleRate: 48000,
+      bitDepth: 24,
+      bitrateKbps: 320,
+      faithfulMidiMode: true,
+      includeDecayTail: false,
+      normalizePeak: true,
+      preventClipping: true,
+      startTime: 0,
+      endTime: 3,
+    };
+
+    const result = await convertMidiToAudioFormats(
+      midi,
+      { ...DEFAULT_SCENE_CONFIG.audio, preset: 'salamander', reverbWet: 0 },
+      settings,
+      {
+        title: 'Nocturne Fast Test',
+        onProgress: (ev) => events.push(ev),
+      },
+    );
+
+    expect(events.length).toBeGreaterThanOrEqual(5);
+    expect(events[0]!.percent).toBe(0);
+    expect(events[events.length - 1]!.percent).toBe(100);
+    for (let i = 1; i < events.length; i++) {
+      expect(events[i]!.percent).toBeGreaterThanOrEqual(events[i - 1]!.percent);
+    }
+
+    expect(result.artifacts).toHaveLength(1);
+    expect(result.artifacts[0]!.sizeBytes).toBeGreaterThan(100_000);
+    expect(result.peakDb).toBeGreaterThan(-40);
+    expect(result.peakDb).toBeLessThanOrEqual(0);
+    expect(result.timings.totalDurationMs).toBeGreaterThan(0);
+    expect(result.timings.stages.length).toBeGreaterThanOrEqual(5);
+
+    const abortCtrl = new AbortController();
+    abortCtrl.abort();
+    await expect(
+      renderMidiMasterAudio(
+        midi,
+        { ...DEFAULT_SCENE_CONFIG.audio, preset: 'salamander', reverbWet: 0 },
+        0,
+        3,
+        48000,
+        { signal: abortCtrl.signal },
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
+describe('Platform Dynamic Color Theme & Engineering Blogs', () => {
+  it('sanitizes platform color themes and derives complete CSS variable maps for all presets', () => {
+    expect(PLATFORM_THEME_COLOR_FIELDS).toHaveLength(11);
+    expect(PLATFORM_THEME_PRESETS.length).toBeGreaterThanOrEqual(6);
+
+    expect(normalizePlatformHex('8b5cf6', '#000000')).toBe('#8B5CF6');
+    expect(normalizePlatformHex('#abc', '#000000')).toBe('#AABBCC');
+    expect(normalizePlatformHex('not-a-color', '#8B5CF6')).toBe('#8B5CF6');
+
+    const sanitized = sanitizePlatformThemeColors({
+      primary: '#f43f5e',
+      secondary: 'invalid',
+      background: '#000',
+    });
+    expect(sanitized.primary).toBe('#F43F5E');
+    expect(sanitized.secondary).toBe(DEFAULT_PLATFORM_THEME_COLORS.secondary);
+    expect(sanitized.background).toBe('#000000');
+
+    for (const preset of PLATFORM_THEME_PRESETS) {
+      const vars = derivePlatformThemeCssVars(preset.colors);
+      expect(vars['--noteloo-primary']).toBe(preset.colors.primary);
+      expect(vars['--noteloo-secondary']).toBe(preset.colors.secondary);
+      expect(vars['--noteloo-background']).toBe(preset.colors.background);
+      expect(vars['--noteloo-primary-rgb']).toMatch(/^\d+ \d+ \d+$/);
+      expect(vars['--noteloo-secondary-rgb']).toMatch(/^\d+ \d+ \d+$/);
+      expect(vars['--noteloo-primary-hover']).toMatch(/^#[0-9A-F]{6}$/);
+      expect(vars['--noteloo-primary-soft']).toMatch(/^#[0-9A-F]{6}$/);
+      expect(vars['--primary']).toMatch(/^\d+ \d+% \d+%$/);
+    }
+  });
+
+  it('ships valid plain-English engineering blog posts with existing covers and zero code snippets', () => {
+    expect(BLOG_POSTS.length).toBeGreaterThanOrEqual(3);
+
+    const flagship = getBlogPostBySlug('how-we-optimized-browser-video-and-studio-audio-rendering');
+    expect(flagship).toBeDefined();
+    expect(flagship!.sections.length).toBeGreaterThanOrEqual(6);
+
+    const tags = getAllBlogTagsWithCounts();
+    expect(tags.length).toBeGreaterThanOrEqual(4);
+    expect(tags.every((t) => t.count >= 1)).toBe(true);
+
+    const slugs = new Set<string>();
+    for (const post of BLOG_POSTS) {
+      expect(slugs.has(post.slug)).toBe(false);
+      slugs.add(post.slug);
+
+      const coverPath = resolve(
+        process.cwd(),
+        'apps/web/public',
+        post.coverImage.replace(/^\/+/, ''),
+      );
+      expect(existsSync(coverPath)).toBe(true);
+
+      const sectionIds = new Set<string>();
+      for (const section of post.sections) {
+        expect(sectionIds.has(section.id)).toBe(false);
+        sectionIds.add(section.id);
+
+        for (const block of section.blocks) {
+          const serialized = JSON.stringify(block);
+          // Enforce zero code snippets / fenced code blocks in blog prose
+          expect(serialized).not.toContain('```');
+        }
+      }
+    }
   });
 });
 

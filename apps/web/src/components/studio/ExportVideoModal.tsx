@@ -4,6 +4,7 @@ import {
   detectExportCapabilities,
   estimateExportSizeMb,
   exportProjectVideo,
+  formatTimingMs,
   resolveExportDimensions,
   type ExportCapabilityReport,
   type ExportProgressEvent,
@@ -20,7 +21,6 @@ import {
   DialogTitle,
   Input,
   Label,
-  Progress,
   Select,
   SelectContent,
   SelectItem,
@@ -32,6 +32,7 @@ import { Download, Film, Loader2, XCircle } from 'lucide-react';
 import { createApiClient } from '../../lib/apiClient.js';
 import { useNotelooAuth } from '../../lib/authProvider.js';
 import { notifyToast } from '../../lib/toast.js';
+import { ExportProgressCard, ExportTimingBreakdownCard } from './ExportProgressCard.js';
 
 export function ExportVideoPanel({
   active = true,
@@ -52,6 +53,7 @@ export function ExportVideoPanel({
   const [caps, setCaps] = useState<ExportCapabilityReport | null>(null);
   const [rendering, setRendering] = useState(false);
   const [progress, setProgress] = useState<ExportProgressEvent | null>(null);
+  const [exportStartedAtMs, setExportStartedAtMs] = useState<number>(0);
   const [result, setResult] = useState<ExportResult | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -92,13 +94,26 @@ export function ExportVideoPanel({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    const startedMs = performance.now();
+    setExportStartedAtMs(startedMs);
+    setProgress({
+      phase: 'preparing',
+      percent: 0,
+      currentFrame: 0,
+      totalFrames: Math.max(1, Math.ceil(spanSec * settings.frameRate)),
+      message: `Starting ${dims.width}×${dims.height} @ ${settings.frameRate}fps export...`,
+      stageLabel: 'Initialize renderer',
+      detail: `Starting ${dims.width}×${dims.height} @ ${settings.frameRate}fps export...`,
+      elapsedMs: 0,
+      estimatedRemainingSec: null,
+      etaScope: null,
+      stages: [],
+    });
     setRendering(true);
 
-    let jobId: string | null = null;
+    // Track remote export job asynchronously so API latency never delays starting at 0%
+    const jobPromise = api.createExportJob(project.id, settings).catch(() => null);
     try {
-      const job = await api.createExportJob(project.id, settings).catch(() => null);
-      jobId = job?.id ?? null;
-
       const exportOut = await exportProjectVideo(
         project,
         settings,
@@ -111,9 +126,10 @@ export function ExportVideoPanel({
       setDownloadUrl(url);
       setResult(exportOut);
 
-      if (jobId) {
+      const job = await jobPromise;
+      if (job?.id) {
         await api
-          .updateExportJob(jobId, {
+          .updateExportJob(job.id, {
             status: 'completed',
             progress: 100,
             fileSizeBytes: exportOut.sizeBytes,
@@ -122,7 +138,7 @@ export function ExportVideoPanel({
           .catch(() => null);
       }
       notifyToast('Video export ready', {
-        description: `${exportOut.fileName} (${(exportOut.sizeBytes / (1024 * 1024)).toFixed(1)} MB)`,
+        description: `${exportOut.fileName} (${(exportOut.sizeBytes / (1024 * 1024)).toFixed(1)} MB) in ${formatTimingMs(exportOut.timings.totalDurationMs)}`,
         variant: 'success',
       });
     } catch (err) {
@@ -133,9 +149,10 @@ export function ExportVideoPanel({
             ? err.message
             : 'Export failed.';
       setErrorMsg(msg);
-      if (jobId) {
+      const job = await jobPromise;
+      if (job?.id) {
         await api
-          .updateExportJob(jobId, { status: 'failed', errorMessage: msg })
+          .updateExportJob(job.id, { status: 'failed', errorMessage: msg })
           .catch(() => null);
       }
     } finally {
@@ -307,13 +324,7 @@ export function ExportVideoPanel({
 
       {/* Progress or Error */}
       {progress && rendering && (
-        <div className="space-y-2 rounded-lg border border-[#292933] bg-[#09090B] p-3">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#E4E4E7]">{progress.message}</span>
-            <span className="font-mono text-[#22D3EE]">{progress.percent}%</span>
-          </div>
-          <Progress value={progress.percent} />
-        </div>
+        <ExportProgressCard progress={progress} startedAtMs={exportStartedAtMs} />
       )}
 
       {errorMsg && (
@@ -324,20 +335,23 @@ export function ExportVideoPanel({
       )}
 
       {result && downloadUrl && (
-        <div className="flex items-center justify-between rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/10 p-3">
-          <div>
-            <p className="text-xs font-semibold text-[#E4E4E7]">{result.fileName}</p>
-            <p className="font-mono text-[11px] text-[#86EFAC]">
-              {(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB • {result.width}×
-              {result.height}
-            </p>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between rounded-lg border border-[#22C55E]/40 bg-[#22C55E]/10 p-3">
+            <div>
+              <p className="text-xs font-semibold text-[#E4E4E7]">{result.fileName}</p>
+              <p className="font-mono text-[11px] text-[#86EFAC]">
+                {(result.sizeBytes / (1024 * 1024)).toFixed(2)} MB • {result.width}×
+                {result.height} • {formatTimingMs(result.timings.totalDurationMs)}
+              </p>
+            </div>
+            <Button asChild variant="cyan" size="sm" className="gap-1.5">
+              <a href={downloadUrl} download={result.fileName}>
+                <Download className="h-3.5 w-3.5" />
+                Download
+              </a>
+            </Button>
           </div>
-          <Button asChild variant="cyan" size="sm" className="gap-1.5">
-            <a href={downloadUrl} download={result.fileName}>
-              <Download className="h-3.5 w-3.5" />
-              Download
-            </a>
-          </Button>
+          <ExportTimingBreakdownCard summary={result.timings} />
         </div>
       )}
 

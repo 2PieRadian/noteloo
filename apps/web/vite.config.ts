@@ -61,6 +61,7 @@ function publicSamplesDecodePlugin(): Plugin {
     res.setHeader('Content-Type', contentType);
     res.setHeader('Content-Length', stat.size);
     res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
 
     if (req.method === 'HEAD') {
       res.end();

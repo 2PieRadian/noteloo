@@ -145,6 +145,166 @@ export function evaluateKeyframesAtTime(
   return next;
 }
 
+export interface CompiledKeyframeEvaluator {
+  hasKeyframes: boolean;
+  hasCameraKeyframes: boolean;
+  evaluate: (time: number) => StudioSceneConfig;
+}
+
+/**
+ * Pre-groups and pre-sorts timeline keyframes once so deterministic video export
+ * evaluates every frame in O(properties) without per-frame Map or sort allocations.
+ */
+export function createCompiledKeyframeEvaluator(
+  baseScene: StudioSceneConfig,
+  keyframes: ReadonlyArray<Keyframe>,
+): CompiledKeyframeEvaluator {
+  if (keyframes.length === 0) {
+    return {
+      hasKeyframes: false,
+      hasCameraKeyframes: false,
+      evaluate: () => baseScene,
+    };
+  }
+
+  const grouped = new Map<string, Keyframe[]>();
+  let hasCameraKeyframes = false;
+  for (const kf of keyframes) {
+    if (kf.property.startsWith('camera.')) {
+      hasCameraKeyframes = true;
+    }
+    let arr = grouped.get(kf.property);
+    if (!arr) {
+      arr = [];
+      grouped.set(kf.property, arr);
+    }
+    arr.push(kf);
+  }
+
+  const tracks: Array<{ property: string; list: Keyframe[]; cursor: number }> = [];
+  for (const [property, list] of grouped.entries()) {
+    list.sort((a, b) => a.time - b.time);
+    tracks.push({ property, list, cursor: 0 });
+  }
+
+  // Reusable scratch scene object mutated cleanly per frame (safe for immediate applyKeyframeOverrides)
+  const scratch: StudioSceneConfig = {
+    ...baseScene,
+    camera: {
+      ...baseScene.camera,
+      position: [...baseScene.camera.position],
+      target: [...baseScene.camera.target],
+    },
+    lighting: { ...baseScene.lighting },
+    notes: { ...baseScene.notes },
+    piano: { ...baseScene.piano },
+    environment: { ...baseScene.environment },
+  };
+
+  return {
+    hasKeyframes: true,
+    hasCameraKeyframes,
+    evaluate: (time: number): StudioSceneConfig => {
+      // Reset mutable properties back to base values
+      scratch.camera.position[0] = baseScene.camera.position[0];
+      scratch.camera.position[1] = baseScene.camera.position[1];
+      scratch.camera.position[2] = baseScene.camera.position[2];
+      scratch.camera.target[0] = baseScene.camera.target[0];
+      scratch.camera.target[1] = baseScene.camera.target[1];
+      scratch.camera.target[2] = baseScene.camera.target[2];
+      scratch.camera.fov = baseScene.camera.fov;
+      scratch.lighting.keyLightIntensity = baseScene.lighting.keyLightIntensity;
+      scratch.lighting.rimLightIntensity = baseScene.lighting.rimLightIntensity;
+      scratch.notes.fallSpeed = baseScene.notes.fallSpeed;
+      scratch.notes.glowIntensity = baseScene.notes.glowIntensity;
+      scratch.piano.keyHeight2D = baseScene.piano.keyHeight2D;
+      scratch.environment.background2DOpacity = baseScene.environment.background2DOpacity;
+      scratch.environment.background2DImageOpacity = baseScene.environment.background2DImageOpacity;
+
+      for (let t = 0; t < tracks.length; t++) {
+        const track = tracks[t]!;
+        const list = track.list;
+        const lastIdx = list.length - 1;
+        let resolved: Keyframe['value'];
+
+        if (time <= list[0]!.time) {
+          track.cursor = 0;
+          resolved = list[0]!.value;
+        } else if (time >= list[lastIdx]!.time) {
+          track.cursor = Math.max(0, lastIdx - 1);
+          resolved = list[lastIdx]!.value;
+        } else {
+          let idx = track.cursor;
+          if (idx > lastIdx - 1 || time < list[idx]!.time) {
+            idx = 0;
+          }
+          while (idx < lastIdx - 1 && time > list[idx + 1]!.time) {
+            idx++;
+          }
+          track.cursor = idx;
+          const prev = list[idx]!;
+          const nextKf = list[idx + 1]!;
+          const span = Math.max(0.0001, nextKf.time - prev.time);
+          const rawT = (time - prev.time) / span;
+          const easedT = applyEasing(rawT, nextKf.easing);
+          resolved = interpolateValue(prev.value, nextKf.value, easedT);
+        }
+
+        switch (track.property) {
+          case 'camera.position':
+            if (Array.isArray(resolved)) {
+              scratch.camera.position[0] = resolved[0];
+              scratch.camera.position[1] = resolved[1];
+              scratch.camera.position[2] = resolved[2];
+            }
+            break;
+          case 'camera.target':
+            if (Array.isArray(resolved)) {
+              scratch.camera.target[0] = resolved[0];
+              scratch.camera.target[1] = resolved[1];
+              scratch.camera.target[2] = resolved[2];
+            }
+            break;
+          case 'camera.fov':
+            if (typeof resolved === 'number') scratch.camera.fov = resolved;
+            break;
+          case 'lighting.keyLightIntensity':
+            if (typeof resolved === 'number') scratch.lighting.keyLightIntensity = resolved;
+            break;
+          case 'lighting.rimLightIntensity':
+            if (typeof resolved === 'number') scratch.lighting.rimLightIntensity = resolved;
+            break;
+          case 'notes.fallSpeed':
+            if (typeof resolved === 'number') scratch.notes.fallSpeed = resolved;
+            break;
+          case 'notes.glowIntensity':
+            if (typeof resolved === 'number') scratch.notes.glowIntensity = resolved;
+            break;
+          case 'piano.keyHeight2D':
+            if (typeof resolved === 'number') {
+              scratch.piano.keyHeight2D = Math.min(2.5, Math.max(0.4, resolved));
+            }
+            break;
+          case 'environment.background2DOpacity':
+            if (typeof resolved === 'number') {
+              scratch.environment.background2DOpacity = Math.min(1, Math.max(0, resolved));
+            }
+            break;
+          case 'environment.background2DImageOpacity':
+            if (typeof resolved === 'number') {
+              scratch.environment.background2DImageOpacity = Math.min(1, Math.max(0, resolved));
+            }
+            break;
+          default:
+            break;
+        }
+      }
+
+      return scratch;
+    },
+  };
+}
+
 export function buildTimelineTracksForProject(
   midi: ParsedMidi | null,
   scene: StudioSceneConfig,

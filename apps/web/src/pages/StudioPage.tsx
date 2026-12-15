@@ -65,6 +65,18 @@ export function StudioPage(): React.JSX.Element {
 
   const [loading, setLoading] = useState(true);
   const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  const handleExportingChange = useCallback(
+    (active: boolean) => {
+      setExporting(active);
+      if (active && useStudioStore.getState().isPlaying) {
+        audioEngine.pausePlayback();
+        useStudioStore.getState().setPlaying(false);
+      }
+    },
+    [audioEngine],
+  );
 
   const handleTimeUiTick = useCallback((sec: number) => {
     timeUiListenerRef.current?.(sec);
@@ -404,6 +416,7 @@ export function StudioPage(): React.JSX.Element {
             audioEngine={audioEngine}
             seekRequestRef={seekRequestRef}
             onTimeUiTick={handleTimeUiTick}
+            paused={exporting}
           />
         </div>
 
@@ -418,7 +431,11 @@ export function StudioPage(): React.JSX.Element {
       />
 
       {/* Unified Export Studio Dialog (Video, Audio, MIDI) */}
-      <ExportStudioModal open={exportOpen} onOpenChange={setExportOpen} />
+      <ExportStudioModal
+        open={exportOpen}
+        onOpenChange={setExportOpen}
+        onExportingChange={handleExportingChange}
+      />
 
       <MidiDropOverlay
         visible={isDraggingFile}

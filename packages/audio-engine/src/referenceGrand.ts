@@ -3,6 +3,7 @@ import type { TrackGainPoint } from '@noteloo/shared';
 import {
   SALAMANDER_ANCHOR_MIDIS,
   SALAMANDER_SAMPLE_MAP,
+  type ConcertGrandPrepareOptions,
   type DecodedSamplePcm,
   type VoiceExpressionOptions,
 } from './concertGrand.js';
@@ -36,6 +37,7 @@ interface ActiveVoice {
   midi: number;
   startedAt: number;
   releaseScheduledAt: number | null;
+  stoppedAt: number | null;
   peakGain: number;
   source: AudioBufferSourceNode;
   registerFilter: BiquadFilterNode | null;
@@ -130,6 +132,10 @@ export function getReferenceGrandFallbackBank(sampleRate: number): Map<number, F
 
 async function fetchRawReferenceSampleBytes(
   basePath = '/samples/concert-grand',
+  options?: {
+    signal?: AbortSignal;
+    onFileFetched?: (completed: number, total: number, bytesLoaded: number, file: string) => void;
+  },
 ): Promise<boolean> {
   if (rawRefMp3BytesCache.size === SALAMANDER_SAMPLE_MAP.length) return true;
   if (typeof fetch !== 'function' || typeof window === 'undefined') {
@@ -138,21 +144,34 @@ async function fetchRawReferenceSampleBytes(
   }
   if (rawRefFetchPromise) return rawRefFetchPromise;
 
+  const total = SALAMANDER_SAMPLE_MAP.length;
+  let completed = rawRefMp3BytesCache.size;
+  let bytesLoaded = 0;
+
   rawRefFetchPromise = (async () => {
     try {
       await Promise.all(
         SALAMANDER_SAMPLE_MAP.map(async ({ midi, file }) => {
           if (rawRefMp3BytesCache.has(midi)) return;
-          const res = await fetch(`${basePath}/${file}`);
+          if (options?.signal?.aborted) {
+            throw new DOMException('Sample loading canceled', 'AbortError');
+          }
+          const res = await fetch(`${basePath}/${file}`, options?.signal ? { signal: options.signal } : undefined);
           if (!res.ok) throw new Error(`HTTP ${res.status} for ${file}`);
           const buf = await res.arrayBuffer();
           if (buf.byteLength < 1024) throw new Error(`Empty sample ${file}`);
           rawRefMp3BytesCache.set(midi, buf);
+          bytesLoaded += buf.byteLength;
+          completed++;
+          options?.onFileFetched?.(completed, total, bytesLoaded, file);
         }),
       );
       lastSampleFailureReason = null;
       return rawRefMp3BytesCache.size === SALAMANDER_SAMPLE_MAP.length;
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
       lastSampleFailureReason =
         err instanceof Error ? err.message : 'Failed to fetch Salamander samples';
       console.warn(
@@ -173,13 +192,25 @@ async function fetchRawReferenceSampleBytes(
  */
 export async function prepareReferenceGrandSamples(
   basePath = '/samples/concert-grand',
+  options?: ConcertGrandPrepareOptions,
 ): Promise<boolean> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Sample loading canceled', 'AbortError');
+  }
   const ctx = Tone.getContext();
-  const sr = ctx.sampleRate || 48000;
+  const sr = options?.sampleRate || ctx.sampleRate || 48000;
+  const total = SALAMANDER_SAMPLE_MAP.length;
   const cachedForSr = decodedRefSampleCacheBySr.get(sr);
-  if (cachedForSr && cachedForSr.size === SALAMANDER_SAMPLE_MAP.length) {
+  if (cachedForSr && cachedForSr.size === total) {
     lastSampleStatus = 'ready';
     lastSampleFailureReason = null;
+    options?.onProgress?.(total, total, {
+      completed: total,
+      total,
+      cachedCount: total,
+      fetchedCount: 0,
+      bytesLoaded: 0,
+    });
     return true;
   }
 
@@ -187,24 +218,66 @@ export async function prepareReferenceGrandSamples(
   if (inflight) return inflight;
 
   const task = (async () => {
-    const fetched = await fetchRawReferenceSampleBytes(basePath);
+    const cachedRaw = rawRefMp3BytesCache.size;
+    let totalBytesLoaded = 0;
+    options?.onProgress?.(0, total, {
+      completed: 0,
+      total,
+      cachedCount: cachedRaw,
+      fetchedCount: 0,
+      bytesLoaded: 0,
+    });
+
+    const fetched = await fetchRawReferenceSampleBytes(basePath, {
+      signal: options?.signal,
+      onFileFetched: (done, tot, bytes, file) => {
+        totalBytesLoaded = bytes;
+        const weighted = Math.floor(done * 0.5);
+        options?.onProgress?.(weighted, tot, {
+          completed: weighted,
+          total: tot,
+          cachedCount: cachedRaw,
+          fetchedCount: done,
+          bytesLoaded: bytes,
+          currentSample: file,
+        });
+      },
+    });
     if (!fetched) {
       lastSampleStatus = 'unavailable-fallback';
       return false;
     }
 
     try {
+      const decodeCtx =
+        sr !== (ctx.sampleRate || 48000) && typeof OfflineAudioContext !== 'undefined'
+          ? new OfflineAudioContext(2, 1, sr)
+          : ctx;
       const decodedMap = new Map<number, DecodedSamplePcm>();
+      let decodedCount = 0;
       await Promise.all(
-        SALAMANDER_SAMPLE_MAP.map(async ({ midi }) => {
+        SALAMANDER_SAMPLE_MAP.map(async ({ midi, file }) => {
+          if (options?.signal?.aborted) {
+            throw new DOMException('Sample loading canceled', 'AbortError');
+          }
           const bytes = rawRefMp3BytesCache.get(midi);
           if (!bytes) throw new Error(`Missing raw sample ${midi}`);
-          const audioBuf = await ctx.decodeAudioData(bytes.slice(0));
+          const audioBuf = await decodeCtx.decodeAudioData(bytes.slice(0));
           const rawChannels: Float32Array[] = [];
           for (let c = 0; c < audioBuf.numberOfChannels; c++) {
             rawChannels.push(new Float32Array(audioBuf.getChannelData(c)));
           }
           decodedMap.set(midi, trimMp3LeadingPadding(rawChannels, sr));
+          decodedCount++;
+          const weighted = Math.min(total, Math.round(total * 0.5 + decodedCount * 0.5));
+          options?.onProgress?.(weighted, total, {
+            completed: weighted,
+            total,
+            cachedCount: cachedRaw,
+            fetchedCount: total - cachedRaw,
+            bytesLoaded: totalBytesLoaded,
+            currentSample: file,
+          });
         }),
       );
       decodedRefSampleCacheBySr.set(sr, decodedMap);
@@ -212,6 +285,9 @@ export async function prepareReferenceGrandSamples(
       lastSampleFailureReason = null;
       return true;
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
       lastSampleStatus = 'unavailable-fallback';
       lastSampleFailureReason =
         err instanceof Error ? err.message : 'Failed to decode Salamander samples';
@@ -664,6 +740,29 @@ export class ReferenceGrandInstrument {
     }
   }
 
+  /** Disconnects completed voice subgraphs at offline render checkpoints to keep WebAudio fast. */
+  pruneFinishedOfflineVoices(atTime: number): void {
+    let write = 0;
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      const v = this.activeVoices[i]!;
+      if (!v.disposed && (v.stoppedAt === null || v.stoppedAt > atTime)) {
+        this.activeVoices[write++] = v;
+      } else if (!v.disposed) {
+        v.disposed = true;
+        try {
+          v.source.disconnect();
+          v.registerFilter?.disconnect();
+          v.filter.disconnect();
+          v.gain.disconnect();
+          v.panner?.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      }
+    }
+    this.activeVoices.length = write;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -825,10 +924,12 @@ export class ReferenceGrandInstrument {
       gain.connect(targetBus);
     }
 
+    const maxPlaySec = buffer.duration / params.pitchRatio;
     const voice: ActiveVoice = {
       midi,
       startedAt: startTime,
       releaseScheduledAt: null,
+      stoppedAt: startTime + maxPlaySec,
       peakGain: params.gainLevel,
       source,
       registerFilter,
@@ -838,13 +939,13 @@ export class ReferenceGrandInstrument {
       disposed: false,
     };
 
-    const maxPlaySec = buffer.duration / params.pitchRatio;
     if (effectiveHold !== null) {
       const damperSec = computeReferenceDamperReleaseSec(midi, this.noteReleaseSec) * releaseScale;
       const releaseAt = startTime + effectiveHold;
       const stopAt = Math.min(startTime + maxPlaySec, releaseAt + damperSec + 0.015);
 
       voice.releaseScheduledAt = releaseAt;
+      voice.stoppedAt = stopAt;
       if (releaseAt < startTime + maxPlaySec - 0.01) {
         gain.gain.setValueAtTime(params.gainLevel, releaseAt);
         this.scheduleAcousticRelease(gain.gain, params.gainLevel, releaseAt, damperSec);

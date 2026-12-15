@@ -22,18 +22,28 @@ import {
 
 export const DEFAULT_SALAMANDER_BASE_PATH = '/samples/salamander';
 const MAX_DECODED_BYTES = 1536 * 1024 * 1024;
-const FETCH_CONCURRENCY = 12;
+const EXPORT_FETCH_CONCURRENCY = 8;
+const PRELOAD_FETCH_CONCURRENCY = 4;
 const DEFAULT_QUANTIZE_ATTACK_THRESHOLD = 40;
 const BALANCED_VELOCITY_LAYERS = [2, 5, 8, 14] as const;
+
+export interface SampleLoadProgressInfo {
+  completed: number;
+  total: number;
+  cachedCount: number;
+  fetchedCount: number;
+  bytesLoaded: number;
+  currentSample?: string;
+}
 
 export interface SalamanderPrepareOptions {
   includePedalSamples?: boolean;
   quantizeVelocityThreshold?: number;
   signal?: AbortSignal;
-  onProgress?: (completed: number, total: number) => void;
+  onProgress?: (completed: number, total: number, info?: SampleLoadProgressInfo) => void;
 }
 
-interface SalamanderDecodedPcm extends DecodedSamplePcm {
+export interface SalamanderDecodedPcm extends DecodedSamplePcm {
   sampleRate: number;
 }
 
@@ -45,7 +55,7 @@ interface CachedSampleEntry {
 interface SampleCacheStore {
   entries: Map<string, CachedSampleEntry>;
   totalBytes: number;
-  inflight: Map<string, Promise<boolean>>;
+  inflight: Map<string, Promise<{ ok: boolean; bytes: number }>>;
 }
 
 interface ActiveVoice {
@@ -99,6 +109,18 @@ const decodedCache: SampleCacheStore = {
 let starterPreparePromise: Promise<boolean> | null = null;
 let lastSampleStatus: ReferenceGrandSampleStatus = 'unloaded';
 let lastSampleFailureReason: string | null = null;
+
+export function getCachedSalamanderDecodedPcm(sample: string): SalamanderDecodedPcm | undefined {
+  return getCachedDecodedPcm(sample);
+}
+
+export function putCachedSalamanderDecodedPcm(sample: string, pcm: SalamanderDecodedPcm): void {
+  putCachedDecodedPcm(sample, pcm);
+}
+
+export function hasAnyDecodedSalamanderNoteSamples(): boolean {
+  return hasAnyDecodedNoteSamples();
+}
 
 function getCachedDecodedPcm(sample: string): SalamanderDecodedPcm | undefined {
   const hit = decodedCache.entries.get(sample);
@@ -198,19 +220,16 @@ export function decodeSalamanderWavPcm(arrayBuffer: ArrayBuffer): SalamanderDeco
       const ch0 = channels[0]!;
       const ch1 = channels[1]!;
       for (let i = 0, p = 0; i < frames; i++, p += 6) {
-        let v0 = bytes[p]! | (bytes[p + 1]! << 8) | (bytes[p + 2]! << 16);
-        if (v0 & 0x800000) v0 |= ~0xffffff;
+        const v0 = ((bytes[p]! | (bytes[p + 1]! << 8) | (bytes[p + 2]! << 16)) << 8) >> 8;
         ch0[i] = v0 * scale;
 
-        let v1 = bytes[p + 3]! | (bytes[p + 4]! << 8) | (bytes[p + 5]! << 16);
-        if (v1 & 0x800000) v1 |= ~0xffffff;
+        const v1 = ((bytes[p + 3]! | (bytes[p + 4]! << 8) | (bytes[p + 5]! << 16)) << 8) >> 8;
         ch1[i] = v1 * scale;
       }
     } else {
       for (let i = 0, p = 0; i < frames; i++) {
         for (let c = 0; c < numChannels; c++, p += 3) {
-          let v = bytes[p]! | (bytes[p + 1]! << 8) | (bytes[p + 2]! << 16);
-          if (v & 0x800000) v |= ~0xffffff;
+          const v = ((bytes[p]! | (bytes[p + 1]! << 8) | (bytes[p + 2]! << 16)) << 8) >> 8;
           channels[c]![i] = v * scale;
         }
       }
@@ -304,25 +323,255 @@ export function getLoadedSalamanderSfzBank(
   return bank;
 }
 
+// Inline zero-copy Web Worker pool for parallel off-thread 24-bit WAV decoding
+const WAV_WORKER_SOURCE = `
+self.onmessage = function(ev) {
+  var id = ev.data.id;
+  var ab = ev.data.buffer;
+  if (!ab || ab.byteLength < 44) {
+    self.postMessage({ id: id, ok: false });
+    return;
+  }
+  var view = new DataView(ab);
+  if (view.getUint32(0, false) !== 0x52494646 || view.getUint32(8, false) !== 0x57415645) {
+    self.postMessage({ id: id, ok: false });
+    return;
+  }
+  var audioFormat = 0, numChannels = 0, sampleRate = 0, bitsPerSample = 0;
+  var dataOffset = -1, dataSize = 0, offset = 12;
+  while (offset + 8 <= ab.byteLength) {
+    var chunkId = view.getUint32(offset, false);
+    var chunkSize = view.getUint32(offset + 4, true);
+    if (chunkId === 0x666d7420) {
+      if (chunkSize < 16 || offset + 8 + chunkSize > ab.byteLength) {
+        self.postMessage({ id: id, ok: false });
+        return;
+      }
+      audioFormat = view.getUint16(offset + 8, true);
+      numChannels = view.getUint16(offset + 10, true);
+      sampleRate = view.getUint32(offset + 12, true);
+      bitsPerSample = view.getUint16(offset + 22, true);
+    } else if (chunkId === 0x64617461) {
+      dataOffset = offset + 8;
+      dataSize = Math.min(chunkSize, ab.byteLength - dataOffset);
+      break;
+    }
+    offset += 8 + chunkSize + (chunkSize & 1);
+  }
+  if (dataOffset < 0 || numChannels < 1 || numChannels > 8 || sampleRate <= 0 || (audioFormat !== 1 && audioFormat !== 3)) {
+    self.postMessage({ id: id, ok: false });
+    return;
+  }
+  var bytesPerSample = bitsPerSample >> 3;
+  if (bytesPerSample <= 0) {
+    self.postMessage({ id: id, ok: false });
+    return;
+  }
+  var frameBytes = numChannels * bytesPerSample;
+  var frames = Math.floor(dataSize / frameBytes);
+  if (frames <= 0) {
+    self.postMessage({ id: id, ok: false });
+    return;
+  }
+  var channels = [];
+  for (var c = 0; c < numChannels; c++) channels.push(new Float32Array(frames));
+  if (audioFormat === 1 && bitsPerSample === 24) {
+    var bytes = new Uint8Array(ab, dataOffset, frames * frameBytes);
+    var scale = 1 / 8388608;
+    if (numChannels === 2) {
+      var ch0 = channels[0], ch1 = channels[1];
+      for (var i = 0, p = 0; i < frames; i++, p += 6) {
+        ch0[i] = (((bytes[p] | (bytes[p + 1] << 8) | (bytes[p + 2] << 16)) << 8) >> 8) * scale;
+        ch1[i] = (((bytes[p + 3] | (bytes[p + 4] << 8) | (bytes[p + 5] << 16)) << 8) >> 8) * scale;
+      }
+    } else {
+      for (var i = 0, p = 0; i < frames; i++) {
+        for (var c = 0; c < numChannels; c++, p += 3) {
+          channels[c][i] = (((bytes[p] | (bytes[p + 1] << 8) | (bytes[p + 2] << 16)) << 8) >> 8) * scale;
+        }
+      }
+    }
+  } else if (audioFormat === 1 && bitsPerSample === 16) {
+    var s16 = 1 / 32768;
+    for (var i = 0, p = dataOffset; i < frames; i++) {
+      for (var c = 0; c < numChannels; c++, p += 2) {
+        channels[c][i] = view.getInt16(p, true) * s16;
+      }
+    }
+  } else if (audioFormat === 1 && bitsPerSample === 32) {
+    var s32 = 1 / 2147483648;
+    for (var i = 0, p = dataOffset; i < frames; i++) {
+      for (var c = 0; c < numChannels; c++, p += 4) {
+        channels[c][i] = view.getInt32(p, true) * s32;
+      }
+    }
+  } else if (audioFormat === 3 && bitsPerSample === 32) {
+    for (var i = 0, p = dataOffset; i < frames; i++) {
+      for (var c = 0; c < numChannels; c++, p += 4) {
+        channels[c][i] = view.getFloat32(p, true);
+      }
+    }
+  } else {
+    self.postMessage({ id: id, ok: false });
+    return;
+  }
+  var transfers = channels.map(function(ch) { return ch.buffer; });
+  self.postMessage({ id: id, ok: true, channels: channels, length: frames, sampleRate: sampleRate }, transfers);
+};
+`;
+
+interface WavWorkerSlot {
+  worker: Worker;
+  busy: boolean;
+}
+
+let wavWorkerPool: WavWorkerSlot[] | null = null;
+let wavWorkerDisabled = false;
+let wavDecodeReqId = 1;
+const wavPendingJobs = new Map<
+  number,
+  {
+    slot: WavWorkerSlot;
+    resolve: (pcm: SalamanderDecodedPcm | null) => void;
+  }
+>();
+const wavJobQueue: Array<{
+  buffer: ArrayBuffer;
+  resolve: (pcm: SalamanderDecodedPcm | null) => void;
+}> = [];
+
+function getWavWorkerPool(): WavWorkerSlot[] | null {
+  if (wavWorkerDisabled) return null;
+  if (wavWorkerPool) return wavWorkerPool;
+  if (
+    typeof Worker === 'undefined' ||
+    typeof Blob === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    wavWorkerDisabled = true;
+    return null;
+  }
+
+  try {
+    const blob = new Blob([WAV_WORKER_SOURCE], { type: 'application/javascript' });
+    const url = URL.createObjectURL(blob);
+    const hw = typeof navigator !== 'undefined' && navigator.hardwareConcurrency
+      ? navigator.hardwareConcurrency
+      : 4;
+    const count = Math.max(2, Math.min(4, hw));
+    const slots: WavWorkerSlot[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const worker = new Worker(url);
+      const slot: WavWorkerSlot = { worker, busy: false };
+      worker.onmessage = (ev: MessageEvent) => {
+        const data = ev.data as {
+          id: number;
+          ok: boolean;
+          channels?: Float32Array[];
+          length?: number;
+          sampleRate?: number;
+        };
+        const pending = wavPendingJobs.get(data.id);
+        if (pending) {
+          wavPendingJobs.delete(data.id);
+          pending.slot.busy = false;
+          if (data.ok && data.channels && data.length && data.sampleRate) {
+            pending.resolve({
+              channels: data.channels,
+              length: data.length,
+              sampleRate: data.sampleRate,
+            });
+          } else {
+            pending.resolve(null);
+          }
+          drainWavWorkerQueue();
+        }
+      };
+      worker.onerror = () => {
+        slot.busy = false;
+        for (const [id, pending] of wavPendingJobs.entries()) {
+          if (pending.slot === slot) {
+            wavPendingJobs.delete(id);
+            pending.resolve(null);
+          }
+        }
+        drainWavWorkerQueue();
+      };
+      slots.push(slot);
+    }
+    URL.revokeObjectURL(url);
+    wavWorkerPool = slots;
+    return slots;
+  } catch {
+    wavWorkerDisabled = true;
+    return null;
+  }
+}
+
+function drainWavWorkerQueue(): void {
+  if (!wavWorkerPool || wavJobQueue.length === 0) return;
+  for (const slot of wavWorkerPool) {
+    if (slot.busy) continue;
+    const job = wavJobQueue.shift();
+    if (!job) break;
+    slot.busy = true;
+    const id = wavDecodeReqId++;
+    wavPendingJobs.set(id, { slot, resolve: job.resolve });
+    try {
+      slot.worker.postMessage({ id, buffer: job.buffer }, [job.buffer]);
+    } catch {
+      wavPendingJobs.delete(id);
+      slot.busy = false;
+      job.resolve(decodeSalamanderWavPcm(job.buffer));
+    }
+  }
+}
+
+function decodeSalamanderWavPcmAsync(arrayBuffer: ArrayBuffer): Promise<SalamanderDecodedPcm | null> {
+  // Check RIFF/WAVE header before transferring to worker so non-WAV fallback keeps the buffer intact
+  if (arrayBuffer.byteLength < 44) return Promise.resolve(null);
+  const head = new DataView(arrayBuffer, 0, 12);
+  if (head.getUint32(0, false) !== 0x52494646 || head.getUint32(8, false) !== 0x57415645) {
+    return Promise.resolve(null);
+  }
+
+  // Only offload larger WAV buffers (>= 128 KB) to worker pool; tiny files decode in < 0.2ms inline
+  if (arrayBuffer.byteLength < 131072) {
+    return Promise.resolve(decodeSalamanderWavPcm(arrayBuffer));
+  }
+
+  const pool = getWavWorkerPool();
+  if (!pool) {
+    return Promise.resolve(decodeSalamanderWavPcm(arrayBuffer));
+  }
+
+  return new Promise<SalamanderDecodedPcm | null>((resolve) => {
+    wavJobQueue.push({ buffer: arrayBuffer, resolve });
+    drainWavWorkerQueue();
+  });
+}
+
 async function fetchAndDecodeSample(
   sample: string,
   basePath: string,
   signal?: AbortSignal,
-): Promise<boolean> {
+): Promise<{ ok: boolean; bytes: number }> {
   if (signal?.aborted) {
     throw new DOMException('Sample loading canceled', 'AbortError');
   }
   if (typeof fetch !== 'function' || typeof window === 'undefined') {
     lastSampleFailureReason = 'Browser fetch/window API unavailable in current runtime';
-    return false;
+    return { ok: false, bytes: 0 };
   }
 
-  if (getCachedDecodedPcm(sample)) return true;
+  if (getCachedDecodedPcm(sample)) return { ok: true, bytes: 0 };
 
   const existingInflight = decodedCache.inflight.get(sample);
   if (existingInflight) return existingInflight;
 
-  const task = (async () => {
+  const task = (async (): Promise<{ ok: boolean; bytes: number }> => {
     try {
       const url = `${basePath}/${encodeSampleSubpath(sample)}`;
       const res = await fetch(url, signal ? { signal } : undefined);
@@ -332,9 +581,10 @@ async function fetchAndDecodeSample(
         throw new Error(`Unexpected HTML response for ${sample}`);
       }
       const bytes = await res.arrayBuffer();
-      if (bytes.byteLength < 256) throw new Error(`Empty sample ${sample}`);
+      const byteLength = bytes.byteLength;
+      if (byteLength < 256) throw new Error(`Empty sample ${sample}`);
 
-      const decodedWav = decodeSalamanderWavPcm(bytes);
+      const decodedWav = await decodeSalamanderWavPcmAsync(bytes);
       if (decodedWav) {
         putCachedDecodedPcm(sample, decodedWav);
       } else {
@@ -352,13 +602,13 @@ async function fetchAndDecodeSample(
       }
       lastSampleFailureReason = null;
       lastSampleStatus = 'ready';
-      return true;
+      return { ok: true, bytes: byteLength };
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         throw err;
       }
       lastSampleFailureReason = err instanceof Error ? err.message : `Failed to decode ${sample}`;
-      return false;
+      return { ok: false, bytes: 0 };
     } finally {
       decodedCache.inflight.delete(sample);
     }
@@ -372,17 +622,32 @@ async function fetchAndDecodeBatch(
   samples: ReadonlyArray<string>,
   basePath: string,
   options?: {
+    concurrency?: number;
+    cachedCount?: number;
     signal?: AbortSignal;
-    onProgress?: (completed: number, total: number) => void;
+    onProgress?: (completed: number, total: number, info?: SampleLoadProgressInfo) => void;
   },
-): Promise<number> {
-  if (samples.length === 0) return 0;
+): Promise<{ succeeded: number; bytesLoaded: number }> {
+  if (samples.length === 0) return { succeeded: 0, bytesLoaded: 0 };
   let idx = 0;
   let completed = 0;
   let succeeded = 0;
+  let bytesLoaded = 0;
   const total = samples.length;
+  const cachedCount = options?.cachedCount ?? 0;
 
-  const workerCount = Math.min(FETCH_CONCURRENCY, total);
+  // Report initial 0/N state immediately so callers can display exact download count right away
+  options?.onProgress?.(0, total, {
+    completed: 0,
+    total,
+    cachedCount,
+    fetchedCount: 0,
+    bytesLoaded: 0,
+    currentSample: samples[0],
+  });
+
+  const concurrency = options?.concurrency ?? EXPORT_FETCH_CONCURRENCY;
+  const workerCount = Math.min(concurrency, total);
   const workers = Array.from({ length: workerCount }, async () => {
     while (idx < total) {
       if (options?.signal?.aborted) {
@@ -390,16 +655,25 @@ async function fetchAndDecodeBatch(
       }
       const current = samples[idx++];
       if (!current) continue;
-      if (await fetchAndDecodeSample(current, basePath, options?.signal)) {
+      const res = await fetchAndDecodeSample(current, basePath, options?.signal);
+      if (res.ok) {
         succeeded++;
       }
+      bytesLoaded += res.bytes;
       completed++;
-      options?.onProgress?.(completed, total);
+      options?.onProgress?.(completed, total, {
+        completed,
+        total,
+        cachedCount,
+        fetchedCount: completed,
+        bytesLoaded,
+        currentSample: current,
+      });
     }
   });
 
   await Promise.all(workers);
-  return succeeded;
+  return { succeeded, bytesLoaded };
 }
 
 /**
@@ -445,9 +719,13 @@ export async function prepareSalamanderSamples(
   if (starterPreparePromise) return starterPreparePromise;
 
   starterPreparePromise = (async () => {
-    const loadedNotes = await fetchAndDecodeBatch(noteStarterSamples, basePath);
-    const loadedAux = await fetchAndDecodeBatch(auxSamples, basePath);
-    if (loadedNotes + loadedAux > 0 || hasAnyDecodedNoteSamples()) {
+    const loadedNotes = await fetchAndDecodeBatch(noteStarterSamples, basePath, {
+      concurrency: PRELOAD_FETCH_CONCURRENCY,
+    });
+    const loadedAux = await fetchAndDecodeBatch(auxSamples, basePath, {
+      concurrency: PRELOAD_FETCH_CONCURRENCY,
+    });
+    if (loadedNotes.succeeded + loadedAux.succeeded > 0 || hasAnyDecodedNoteSamples()) {
       lastSampleStatus = 'ready';
       lastSampleFailureReason = null;
       return true;
@@ -528,10 +806,27 @@ export async function prepareSalamanderSamplesForNotes(
     }
 
     const holdSec = note.audioDuration ?? note.duration;
+    const softPedal = clamp(note.softPedal ?? 0, 0, 1);
     for (const rel of resolveSalamanderReleaseRegions(bank, note.midi, vel)) {
-      if (rel.kind === 'release-resonance' && (holdSec < 0.04 || note.midi >= 89)) {
+      if (rel.kind === 'release-resonance' && (holdSec < 0.085 || note.midi >= 89)) {
         continue;
       }
+      // Match triggerReleaseLayers audibility threshold so we don't download silent release WAVs
+      const rtDecayGain = Math.pow(10, -(rel.rtDecayDbPerSec * Math.max(0, holdSec)) / 20);
+      if (rtDecayGain < 0.01) continue;
+      const velGain = computeSalamanderVelocityGain(vel, rel.ampVeltrack, softPedal);
+      const scale =
+        rel.kind === 'hammer-noise'
+          ? DEFAULT_SALAMANDER_CONFIG.hammerReleaseGainScale
+          : DEFAULT_SALAMANDER_CONFIG.resonanceReleaseGainScale;
+      const layerGain =
+        DEFAULT_SALAMANDER_CONFIG.nominalVoiceGain *
+        dbToGain(rel.volumeDb) *
+        velGain *
+        rtDecayGain *
+        scale;
+      if (layerGain < 0.0006) continue;
+
       if (!releaseSet.has(rel.sample)) {
         releaseSet.add(rel.sample);
         releaseSamples.push(rel.sample);
@@ -566,14 +861,23 @@ export async function prepareSalamanderSamplesForNotes(
 
   const orderedSamples = [...attackSamples, ...releaseSamples];
   const missing = orderedSamples.filter((s) => !getCachedDecodedPcm(s));
+  const cachedCount = orderedSamples.length - missing.length;
   if (missing.length === 0) {
-    options?.onProgress?.(1, 1);
+    options?.onProgress?.(orderedSamples.length, orderedSamples.length, {
+      completed: orderedSamples.length,
+      total: orderedSamples.length,
+      cachedCount,
+      fetchedCount: 0,
+      bytesLoaded: 0,
+    });
     lastSampleStatus = 'ready';
     lastSampleFailureReason = null;
     return true;
   }
 
   await fetchAndDecodeBatch(missing, basePath, {
+    concurrency: EXPORT_FETCH_CONCURRENCY,
+    cachedCount,
     signal: options?.signal,
     onProgress: options?.onProgress,
   });

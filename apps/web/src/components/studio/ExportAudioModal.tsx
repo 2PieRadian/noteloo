@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useStudioStore } from '@noteloo/editor-core';
 import {
   Dialog,
@@ -21,11 +21,18 @@ export function ExportAudioModal({
   const updateAudio = useStudioStore((s) => s.updateAudio);
   const toggleTrackMute = useStudioStore((s) => s.toggleTrackMute);
   const toggleTrackSolo = useStudioStore((s) => s.toggleTrackSolo);
+  const [converting, setConverting] = useState(false);
 
   if (!project) return <div />;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (converting && !next) return;
+        onOpenChange(next);
+      }}
+    >
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
@@ -45,6 +52,7 @@ export function ExportAudioModal({
           onAudioConfigChange={updateAudio}
           onToggleTrackMute={toggleTrackMute}
           onToggleTrackSolo={toggleTrackSolo}
+          onConvertingChange={setConverting}
           compact
           defaultFormats={['flac', 'mp3']}
         />

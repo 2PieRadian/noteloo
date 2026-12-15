@@ -9,6 +9,7 @@ import {
   prepareConcertGrandSamples,
   type AnchorPcmPair,
   type CachedPcmBank,
+  type ConcertGrandPrepareOptions,
   type DecodedSamplePcm,
   type VoiceExpressionOptions,
 } from './concertGrand.js';
@@ -27,6 +28,7 @@ interface ActiveVoice {
   midi: number;
   startedAt: number;
   releaseScheduledAt: number | null;
+  stoppedAt: number | null;
   peakGain: number;
   source: AudioBufferSourceNode;
   filter: BiquadFilterNode;
@@ -541,11 +543,23 @@ export function getRichGrandPcmBank(sampleRate: number): CachedPcmBank {
  */
 export async function prepareRichGrandSamples(
   basePath = '/samples/concert-grand',
+  options?: ConcertGrandPrepareOptions,
 ): Promise<boolean> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Sample loading canceled', 'AbortError');
+  }
   const ctx = Tone.getContext();
-  const sr = ctx.sampleRate || 48000;
+  const sr = options?.sampleRate || ctx.sampleRate || 48000;
+  const total = SALAMANDER_SAMPLE_MAP.length;
   const cachedForSr = richDecodedCacheBySr.get(sr);
-  if (cachedForSr && cachedForSr.size === SALAMANDER_SAMPLE_MAP.length) {
+  if (cachedForSr && cachedForSr.size === total) {
+    options?.onProgress?.(total, total, {
+      completed: total,
+      total,
+      cachedCount: total,
+      fetchedCount: 0,
+      bytesLoaded: 0,
+    });
     return true;
   }
 
@@ -553,14 +567,50 @@ export async function prepareRichGrandSamples(
   if (inflight) return inflight;
 
   const task = (async () => {
-    const loaded = await prepareConcertGrandSamples(basePath);
+    let lastBytes = 0;
+    let lastCached = 0;
+    const loaded = await prepareConcertGrandSamples(basePath, {
+      sampleRate: sr,
+      signal: options?.signal,
+      onProgress: (done, tot, info) => {
+        lastBytes = info?.bytesLoaded ?? lastBytes;
+        lastCached = info?.cachedCount ?? lastCached;
+        const scaled = Math.floor(done * 0.5);
+        options?.onProgress?.(scaled, tot, {
+          completed: scaled,
+          total: tot,
+          cachedCount: lastCached,
+          fetchedCount: info?.fetchedCount ?? 0,
+          bytesLoaded: lastBytes,
+          currentSample: info?.currentSample,
+        });
+      },
+    });
     if (!loaded) return false;
     const decoded = getDecodedConcertGrandSamples(sr);
-    if (!decoded || decoded.size !== SALAMANDER_SAMPLE_MAP.length) return false;
+    if (!decoded || decoded.size !== total) return false;
 
     const revoicedMap = new Map<number, DecodedSamplePcm>();
+    let revoicedCount = 0;
     for (const [midi, pcm] of decoded) {
+      if (options?.signal?.aborted) {
+        throw new DOMException('Sample loading canceled', 'AbortError');
+      }
       revoicedMap.set(midi, revoiceSalamanderSample(midi, pcm, sr));
+      revoicedCount++;
+      const scaled = Math.min(total, Math.round(total * 0.5 + revoicedCount * 0.5));
+      options?.onProgress?.(scaled, total, {
+        completed: scaled,
+        total,
+        cachedCount: lastCached,
+        fetchedCount: total - lastCached,
+        bytesLoaded: lastBytes,
+        currentSample: `Re-voicing key ${revoicedCount}/${total}`,
+      });
+      // Yield every 3 keys so DSP re-voicing never blocks UI paints
+      if (revoicedCount % 3 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
     }
     richDecodedCacheBySr.set(sr, revoicedMap);
     return true;
@@ -830,6 +880,28 @@ export class RichGrandInstrument {
     }
   }
 
+  /** Disconnects completed voice subgraphs at offline render checkpoints to keep WebAudio fast. */
+  pruneFinishedOfflineVoices(atTime: number): void {
+    let write = 0;
+    for (let i = 0; i < this.activeVoices.length; i++) {
+      const v = this.activeVoices[i]!;
+      if (!v.disposed && (v.stoppedAt === null || v.stoppedAt > atTime)) {
+        this.activeVoices[write++] = v;
+      } else if (!v.disposed) {
+        v.disposed = true;
+        try {
+          v.source.disconnect();
+          v.filter.disconnect();
+          v.gain.disconnect();
+          v.panner.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      }
+    }
+    this.activeVoices.length = write;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -976,10 +1048,12 @@ export class RichGrandInstrument {
     gain.connect(panner);
     panner.connect(targetBus);
 
+    const maxPlaySec = buffer.duration / pitchRatio;
     const voice: ActiveVoice = {
       midi,
       startedAt: startTime,
       releaseScheduledAt: null,
+      stoppedAt: startTime + maxPlaySec,
       peakGain: gainLevel,
       source,
       filter,
@@ -988,13 +1062,13 @@ export class RichGrandInstrument {
       disposed: false,
     };
 
-    const maxPlaySec = buffer.duration / pitchRatio;
     if (effectiveHold !== null) {
       const damperSec = this.getDamperReleaseSec(midi) * releaseScale;
       const releaseAt = startTime + effectiveHold;
       const stopAt = Math.min(startTime + maxPlaySec, releaseAt + damperSec + 0.015);
 
       voice.releaseScheduledAt = releaseAt;
+      voice.stoppedAt = stopAt;
       if (releaseAt < startTime + maxPlaySec - 0.01) {
         gain.gain.setValueAtTime(gainLevel, releaseAt);
         this.scheduleAcousticRelease(gain.gain, gainLevel, releaseAt, damperSec);

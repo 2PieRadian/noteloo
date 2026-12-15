@@ -1,11 +1,13 @@
 import React, { useEffect, useRef } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
 import * as Sentry from '@sentry/react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
-import { TooltipProvider } from '@noteloo/ui';
+import { NotelooLogo, TooltipProvider } from '@noteloo/ui';
 import { AppShell } from './components/AppShell.js';
 import { useNotelooAuth } from './lib/authProvider.js';
 import { ToastViewport } from './lib/toast.js';
+import { BlogDetailPage } from './pages/BlogDetailPage.js';
+import { BlogsPage } from './pages/BlogsPage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { ConverterPage } from './pages/ConverterPage.js';
 import { LivePage } from './pages/LivePage.js';
@@ -55,6 +57,40 @@ function RequireAuth({ children }: { children: React.ReactNode }): React.JSX.Ele
     return <Navigate to="/login" replace />;
   }
   return <>{children}</>;
+}
+
+function BlogRouteShell({ children }: { children: React.ReactNode }): React.JSX.Element {
+  const { isLoaded, isSignedIn } = useNotelooAuth();
+  if (isLoaded && isSignedIn) {
+    return <AppShell>{children}</AppShell>;
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col bg-[#09090B] text-[#E4E4E7]">
+      <nav className="sticky top-0 z-20 border-b border-[#292933] bg-[#09090B]/90 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-6">
+          <Link to="/blogs" className="inline-flex items-center">
+            <NotelooLogo size="sm" />
+          </Link>
+          <div className="flex items-center gap-3">
+            <Link
+              to="/blogs"
+              className="text-xs font-medium text-[#A1A1AA] transition-colors hover:text-[#E4E4E7]"
+            >
+              Blogs
+            </Link>
+            <Link
+              to="/login"
+              className="rounded-lg bg-[#8B5CF6] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#7C3AED]"
+            >
+              Open Studio
+            </Link>
+          </div>
+        </div>
+      </nav>
+      <main className="flex-1">{children}</main>
+    </div>
+  );
 }
 
 export function App(): React.JSX.Element {
@@ -121,7 +157,33 @@ export function App(): React.JSX.Element {
                 }
               />
               <Route
+                path="/blogs"
+                element={
+                  <BlogRouteShell>
+                    <BlogsPage />
+                  </BlogRouteShell>
+                }
+              />
+              <Route
+                path="/blogs/:slug"
+                element={
+                  <BlogRouteShell>
+                    <BlogDetailPage />
+                  </BlogRouteShell>
+                }
+              />
+              <Route
                 path="/settings"
+                element={
+                  <RequireAuth>
+                    <AppShell>
+                      <SettingsPage />
+                    </AppShell>
+                  </RequireAuth>
+                }
+              />
+              <Route
+                path="/settings/appearance"
                 element={
                   <RequireAuth>
                     <AppShell>

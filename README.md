@@ -6,7 +6,7 @@
 
 **No Downloads · No Watermarks · Works with MIDI Files & Real Keyboards · Export 4K Videos, Studio Audio & MIDI**
 
-[What It Does](#-what-it-does) · [All Features](#-for-users--creators) · [How It Compares](#-how-noteloo-compares) · [For Sponsors & Investors](#-for-sponsors--investors) · [For Developers](#-for-developers--contributors)
+[What It Does](#-what-it-does) · [All Features](#-for-users--creators) · [High-Speed Rendering Engine](#-high-speed-local-rendering-engine) · [How It Compares](#-how-noteloo-compares) · [For Sponsors & Investors](#-for-sponsors--investors) · [For Developers](#-for-developers--contributors)
 
 </div>
 
@@ -81,10 +81,34 @@ Making piano videos and recordings today usually feels harder than playing the m
 - **Video Export (Up to 4K, Watermark-Free):** Export **MP4** or **WebM** at **720p, 1080p, 1440p, or 4K** and **30, 60, or 120 fps**. Includes one-click framing for **YouTube (`16:9`)**, **TikTok / Reels / Shorts (`9:16`)**, and **Instagram Square (`1:1`)**, custom trim range, video/audio bitrate settings, estimated file size, and synced 48 kHz stereo audio.
 - **Audio Export:** Render lossless **FLAC/WAV** or compressed **MP3/M4A/AAC/OGG** masters directly from your Studio project.
 - **MIDI Export:** Export a clean **Standard MIDI (`.mid`)** file with custom filename, start/end trim range, muted-track filtering, optional pedal/CC preservation, **Split Left / Right Hand** into separate tracks, and optional Studio playback speed baking.
+- **Live Multi-Stage Export Progress & Dev Timing Breakdown:** Every video and audio export starts immediately at `0%` and streams real-time stage status updates (`Preparing`, `Loading Samples`, `Mixing Audio`, `Encoding Audio`, `Rendering Video`, `Finalizing`), live counters, honest warmed-up remaining-time estimates (EWMA), and a collapsible post-export timing breakdown showing exact stage durations and rates.
 
-### 8. Dashboard & Studio Settings
+### 8. Dashboard, Appearance Customization & Engineering Blogs
 - **Project Dashboard & Autosave:** Search projects, filter by stage type, duplicate or rename projects, use **Select / Select All** for bulk delete or **Delete All**, and rely on automatic saving while editing.
+- **Live Platform Theme & Color Settings (`/settings/appearance`):** Customize every platform color live across the entire interface—**Primary**, **Secondary**, **App Background**, **Sidebar & Card Surface**, **Panel Surface**, **Borders**, **Primary & Secondary Text**, and **Success / Warning / Error**—or switch instantly between **6 built-in theme presets** (*Midnight Aurora*, *Midnight OLED*, *Crimson Studio*, *Emerald Synth*, *Oceanic Cobalt*, *Amber Nocturne*), with JSON export and instant reset.
 - **Studio Settings:** Manage your profile, default graphics quality (`Low`, `Medium`, `High`, `Ultra`), default export resolution/aspect ratio/frame rate, MIDI latency offset, autosave interval, and view all keyboard shortcuts.
+- **Built-In Engineering Blogs (`/blogs`):** Read plain-English deep dives inside the platform explaining how Noteloo's local audio synthesis, deterministic 3D/2D video rendering, and progress telemetry work from fundamentals to advanced architecture.
+
+---
+
+## 🚀 High-Speed Local Rendering Engine
+
+Noteloo's browser-local audio and video export pipelines are engineered for speed **without sacrificing audio fidelity or visual sharpness**:
+
+### Audio Rendering Optimizations
+- **Direct Float32 Salamander Offline Mixer:** Renders 48 kHz 24-bit Salamander grand piano audio directly into stereo `Float32Array` buffers in tight pure-JS loops with cubic/linear interpolation, sustain/sostenuto/half-pedaling, hammer-release layers, velocity dynamics, and transparent limiter protection—bypassing heavy Web Audio node-per-note graph overhead while keeping identical sound output.
+- **Cached Fast Room Reverb & Single-Source Convolution:** Pre-computes and caches the studio room impulse response in memory instead of regenerating reverb buffers on every export, and runs a single hardware `ConvolverNode` pass over the wet bus instead of per-voice reverb chains.
+- **Windowed Voice-Pruning for Multi-Instrument Presets:** Offline rendering for *Reference Grand*, *Rich Grand*, *Concert Grand*, *Felt*, *Rhodes*, and *Synth* runs in timed chunks using `OfflineAudioContext.suspend()` so completed voices are pruned immediately instead of staying active through the end of the track.
+- **Parallel Web Worker WAV Decoding & Immutable Caching:** Unpacks 24-bit studio PCM samples across an inline Web Worker pool with zero-copy buffer transfers, skips inaudible release-sample downloads when release noise is off, and caches `/samples/` with `public, max-age=31536000, immutable`.
+- **Direct RIFF WAV & Chunked Audio Muxing:** Writes 16-bit, 24-bit PCM, and 32-bit Float WAV files directly into a single binary buffer and streams audio muxing in smooth chunks so the interface stays responsive.
+
+### Deterministic Video Rendering Optimizations
+- **Exact `1x` Export Pixel Ratio:** Locks the offscreen WebGL export renderer to pixel ratio `1` so 1080p/1440p/4K exports render exact target dimensions instead of wasting 2.25×–4× GPU fill-rate on HiDPI / Retina monitors.
+- **Live 3D Studio Viewport Pausing:** Automatically suspends the background interactive 3D Studio canvas while an export runs so the export encoder gets exclusive GPU priority.
+- **Pre-Compiled Camera Keyframes & Zero-Allocation Frame Loop:** Compiles camera keyframe tracks once before frame 1 and updates camera overrides without cloning the full scene configuration on every frame.
+- **Non-Throttled Cooperative Scheduling & Smart Keyframe Cadence:** Uses `MessageChannel` cooperative yields instead of throttled `setTimeout` timers so exports stay fast even in background tabs, paired with a balanced 2-second H.264/VP9 keyframe interval for faster hardware encoding and cleaner file sizes.
+
+> Want the full step-by-step story in plain English? Open **Blogs** in the Noteloo sidebar (`/blogs/how-we-optimized-browser-video-and-studio-audio-rendering`).
 
 ---
 
@@ -180,18 +204,18 @@ flowchart LR
         Studio["Studio Editor, Timeline & Export Hub"]
         Converter["MIDI to Audio Converter"]
         Live["Live MIDI Stage & Saved Recordings"]
-        Hub["Dashboard & Settings"]
+        Hub["Dashboard, Blogs & Theme Settings"]
     end
 
     subgraph Engines["packages/* (Shared Core Engines)"]
         MIDI["@noteloo/midi-engine\n(SMF Parser, Exporter, Binary Search Index, Web MIDI)"]
-        Visual["@noteloo/visual-engine\n(Three.js Renderer, GLSL Shaders)"]
+        Visual["@noteloo/visual-engine\n(Three.js Renderer, 1x Export Lock, GLSL Shaders)"]
         FX["@noteloo/effects-engine\n(Zero-Alloc Particle Pool)"]
-        Audio["@noteloo/audio-engine\n(Salamander 48kHz/24-bit, Reference/Rich/Concert Grand, Synths & Offline Renderer)"]
-        Editor["@noteloo/editor-core\n(Zustand Store, Keyframes, Undo/Redo)"]
-        Render["@noteloo/render-engine\n(WebCodecs + Mediabunny Video & Audio Converter)"]
-        Shared["@noteloo/shared\n(Zod Schemas, Catalogs, Tokens, MIDI Pedal Helpers)"]
-        UI["@noteloo/ui\n(Radix/Tailwind Design System)"]
+        Audio["@noteloo/audio-engine\n(Direct Float32 Salamander Mixer, Worker WAV Decoder & Offline Renderer)"]
+        Editor["@noteloo/editor-core\n(Zustand Store, Compiled Keyframes, Undo/Redo)"]
+        Render["@noteloo/render-engine\n(WebCodecs + Mediabunny Exporter, Progress/ETA Tracker & Direct WAV)"]
+        Shared["@noteloo/shared\n(Zod Schemas, Dynamic Theme Tokens, Catalogs, MIDI Pedal Helpers)"]
+        UI["@noteloo/ui\n(Radix/Tailwind Design System & Live CSS Vars)"]
     end
 
     subgraph Backend["apps/api & infrastructure/*"]
@@ -211,16 +235,16 @@ flowchart LR
 
 | Path | Package | Responsibility |
 | :--- | :--- | :--- |
-| [`apps/web`](apps/web) | `@noteloo/web` | React 19 SPA: Dashboard, MIDI Studio, MIDI to Audio Converter, Live MIDI (Stage & Saved Recordings), Settings |
+| [`apps/web`](apps/web) | `@noteloo/web` | React 19 SPA: Dashboard, MIDI Studio, MIDI to Audio Converter, Live MIDI (Stage & Saved Recordings), Engineering Blogs, and Live Appearance & Studio Settings |
 | [`apps/api`](apps/api) | `@noteloo/api` | Fastify 5 REST API with Helmet, CORS, rate limiting, Clerk/dev auth, Sentry, and Zod validation |
-| [`packages/visual-engine`](packages/visual-engine) | `@noteloo/visual-engine` | Three.js WebGL 2.0 renderer, 3D/2D piano models, custom GLSL note & aurora shaders, camera/lighting |
+| [`packages/visual-engine`](packages/visual-engine) | `@noteloo/visual-engine` | Three.js WebGL 2.0 renderer (`1x` export pixel ratio lock), 3D/2D piano models, custom GLSL note & aurora shaders, camera/lighting |
 | [`packages/effects-engine`](packages/effects-engine) | `@noteloo/effects-engine` | Zero-allocation `EffectsSimulationPool` (1,800 pooled particles) with deterministic seeding |
 | [`packages/midi-engine`](packages/midi-engine) | `@noteloo/midi-engine` | Standard MIDI file parser & exporter, binary-search note scheduler, 88/61-key layout math, Web MIDI manager |
-| [`packages/audio-engine`](packages/audio-engine) | `@noteloo/audio-engine` | Audio-clock-synced piano engine (Salamander 48kHz 24-bit SFZ, Reference Grand, Rich Grand, Concert Grand, Felt, Rhodes, Synth, Metronome) + offline `AudioBuffer` renderer |
-| [`packages/render-engine`](packages/render-engine) | `@noteloo/render-engine` | Deterministic frame-stepping MP4/WebM exporter & 6-format audio converter (FLAC, WAV, MP3, M4A/AAC, OGG Opus) via WebCodecs & Mediabunny |
-| [`packages/editor-core`](packages/editor-core) | `@noteloo/editor-core` | Zustand studio store, undo/redo history, multi-track timeline & keyframe evaluator |
-| [`packages/shared`](packages/shared) | `@noteloo/shared` | Shared Zod schemas, Midnight Aurora design tokens, built-in presets, MIDI pedal/expression helpers & demo MIDI generator |
-| [`packages/ui`](packages/ui) | `@noteloo/ui` | Reusable UI component library and Midnight Aurora theme primitives |
+| [`packages/audio-engine`](packages/audio-engine) | `@noteloo/audio-engine` | Audio-clock-synced piano engine, parallel Web Worker 24-bit WAV decoder, direct Float32 Salamander offline mixer, cached room reverb & voice-pruning offline renderer |
+| [`packages/render-engine`](packages/render-engine) | `@noteloo/render-engine` | Deterministic frame-stepping MP4/WebM exporter, direct RIFF WAV & 6-format audio converter, multi-stage progress tracker, EWMA ETA estimator & timing telemetry |
+| [`packages/editor-core`](packages/editor-core) | `@noteloo/editor-core` | Zustand studio store, undo/redo history, multi-track timeline & compiled keyframe evaluator |
+| [`packages/shared`](packages/shared) | `@noteloo/shared` | Shared Zod schemas, Midnight Aurora & dynamic platform color theme tokens/presets, built-in presets, MIDI pedal/expression helpers & demo MIDI generator |
+| [`packages/ui`](packages/ui) | `@noteloo/ui` | Reusable UI component library and dynamic `--noteloo-*` CSS variable theme primitives |
 | [`infrastructure/database`](infrastructure/database) | `@noteloo/database` | Drizzle ORM PostgreSQL schema and local JSON fallback |
 | [`infrastructure/storage`](infrastructure/storage) | `@noteloo/storage` | Cloudflare R2 S3-compatible asset storage with local fallback |
 | [`infrastructure/deployment`](infrastructure/deployment) | — | Production `Dockerfile.api`, `Dockerfile.web`, `docker-compose.yml`, and Nginx config |

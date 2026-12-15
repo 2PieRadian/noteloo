@@ -10,6 +10,7 @@ import {
   ConcertGrandInstrument,
   prepareConcertGrandSamples,
   preloadConcertGrandSamples,
+  type ConcertGrandPrepareOptions,
 } from './concertGrand.js';
 import {
   RichGrandInstrument,
@@ -28,7 +29,10 @@ import {
   DEFAULT_REFERENCE_GRAND_CONFIG,
   type ReferenceGrandConfig,
 } from './referenceGrandConfig.js';
-import { createTransparentPeakGuardCurve } from './referenceGrandDsp.js';
+import {
+  createTransparentPeakGuardCurve,
+  getCachedRoomReverbIr,
+} from './referenceGrandDsp.js';
 import { buildMetronomeAudioBufferBank } from './metronomeSynth.js';
 import {
   DEFAULT_SALAMANDER_CONFIG,
@@ -45,7 +49,12 @@ import {
   prepareSalamanderSamplesForNotes,
   preloadSalamanderSamples,
   type SalamanderDiagnostics,
+  type SampleLoadProgressInfo,
 } from './salamanderGrand.js';
+import {
+  renderSalamanderOfflineDirect,
+  yieldCooperative,
+} from './salamanderOffline.js';
 
 export {
   CONCERT_GRAND_ANCHOR_MIDIS,
@@ -55,6 +64,7 @@ export {
   getConcertGrandPcmBank,
   prepareConcertGrandSamples,
   preloadConcertGrandSamples,
+  type ConcertGrandPrepareOptions,
   type VoiceExpressionOptions,
 } from './concertGrand.js';
 export {
@@ -74,6 +84,8 @@ export {
   computeReferenceDamperReleaseSec,
   computeReferenceVoiceParams,
   createTransparentPeakGuardCurve,
+  getCachedRoomReverbIr,
+  makeLowShelfCoeffs,
   synthesizeSympatheticResonanceIr,
   transparentPeakGuard,
   trimMp3LeadingPadding,
@@ -100,14 +112,25 @@ export {
   computeSalamanderVelocityGain,
   decodeSalamanderWavPcm,
   ensureSalamanderSfzBank,
+  getCachedSalamanderDecodedPcm,
   getLoadedSalamanderSfzBank,
   getSalamanderSampleStatus,
+  hasAnyDecodedSalamanderNoteSamples,
   prepareSalamanderSamples,
   prepareSalamanderSamplesForNotes,
   preloadSalamanderSamples,
+  putCachedSalamanderDecodedPcm,
+  type SalamanderDecodedPcm,
   type SalamanderDiagnostics,
   type SalamanderPrepareOptions,
+  type SampleLoadProgressInfo,
 } from './salamanderGrand.js';
+export {
+  renderSalamanderOfflineDirect,
+  yieldCooperative,
+  type SalamanderOfflineRenderOptions,
+  type SalamanderOfflineRenderResult,
+} from './salamanderOffline.js';
 export {
   SALAMANDER_STARTER_LAYER,
   buildDefaultSalamanderSfzBank,
@@ -147,11 +170,12 @@ function isGrandPreset(preset: AudioEngineConfig['preset']): preset is GrandPres
 function prepareSamplesForPreset(
   preset: AudioEngineConfig['preset'],
   basePath?: string,
+  options?: ConcertGrandPrepareOptions,
 ): Promise<boolean> {
   if (preset === 'salamander') return prepareSalamanderSamples(basePath);
-  if (preset === 'reference-grand') return prepareReferenceGrandSamples(basePath);
-  if (preset === 'rich-grand') return prepareRichGrandSamples(basePath);
-  if (preset === 'concert-grand') return prepareConcertGrandSamples(basePath);
+  if (preset === 'reference-grand') return prepareReferenceGrandSamples(basePath, options);
+  if (preset === 'rich-grand') return prepareRichGrandSamples(basePath, options);
+  if (preset === 'concert-grand') return prepareConcertGrandSamples(basePath, options);
   return Promise.resolve(false);
 }
 
@@ -1146,6 +1170,28 @@ export class PianoAudioEngine {
   }
 }
 
+export interface AudioRenderProgressInfo {
+  currentSec: number;
+  totalSec: number;
+  renderedNotes?: number;
+  totalNotes?: number;
+  substage?: 'scheduling' | 'mixing' | 'reverb' | 'postprocess';
+}
+
+export interface AudioRenderTimings {
+  samplesMs: number;
+  mixMs: number;
+  reverbMs: number;
+  postProcessMs: number;
+  noteCount: number;
+  sampleStats?: {
+    total: number;
+    cached: number;
+    downloaded: number;
+    bytesLoaded: number;
+  };
+}
+
 export interface RenderMidiAudioOptions {
   includeDecayTail?: boolean;
   maxPolyphony?: number;
@@ -1154,8 +1200,9 @@ export interface RenderMidiAudioOptions {
   sampleBasePath?: string;
   salamanderOverrides?: Partial<SalamanderConfig>;
   signal?: AbortSignal;
-  onSampleProgress?: (completed: number, total: number) => void;
-  onPhaseChange?: (phase: 'samples' | 'rendering' | 'postprocess') => void;
+  onSampleProgress?: (completed: number, total: number, info?: SampleLoadProgressInfo) => void;
+  onRenderProgress?: (fraction: number, info: AudioRenderProgressInfo) => void;
+  onPhaseChange?: (phase: 'samples' | 'rendering' | 'reverb' | 'postprocess') => void;
 }
 
 export interface RenderedMasterAudio {
@@ -1166,6 +1213,11 @@ export interface RenderedMasterAudio {
   peakDb: number;
   rmsDb: number;
   usedStudioSamples: boolean;
+  timings: AudioRenderTimings;
+}
+
+function perfNowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
 function postProcessAudioBuffer(
@@ -1274,35 +1326,126 @@ export async function renderMidiMasterAudio(
   });
 
   let usedStudioSamples = false;
-  if (config.preset === 'salamander') {
+  let samplesMs = 0;
+  let sampleStats: AudioRenderTimings['sampleStats'] = undefined;
+
+  const trackSampleProgress = (
+    completed: number,
+    total: number,
+    info?: SampleLoadProgressInfo,
+  ) => {
+    if (info) {
+      sampleStats = {
+        total: info.total + info.cachedCount > total ? info.total + info.cachedCount : Math.max(total, info.total),
+        cached: info.cachedCount,
+        downloaded: info.fetchedCount,
+        bytesLoaded: info.bytesLoaded,
+      };
+    }
+    options?.onSampleProgress?.(completed, total, info);
+  };
+
+  // 1. Sample preparation BEFORE offline audio context creation (supports ALL sampled presets)
+  if (isGrandPreset(config.preset)) {
+    const samplesStart = perfNowMs();
     options?.onPhaseChange?.('samples');
-    usedStudioSamples = await prepareSalamanderSamplesForNotes(
-      audibleNotes,
-      options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
-      {
-        includePedalSamples: false,
+    if (config.preset === 'salamander') {
+      usedStudioSamples = await prepareSalamanderSamplesForNotes(
+        audibleNotes,
+        options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
+        {
+          includePedalSamples: false,
+          signal: options?.signal,
+          onProgress: (completed, total, info) => {
+            if (info) {
+              sampleStats = {
+                total: info.fetchedCount === 0 && info.completed === info.total
+                  ? info.total
+                  : info.total + info.cachedCount,
+                cached: info.cachedCount,
+                downloaded: info.fetchedCount,
+                bytesLoaded: info.bytesLoaded,
+              };
+            }
+            options?.onSampleProgress?.(completed, total, info);
+          },
+        },
+      );
+    } else {
+      const samplesLoaded = await prepareSamplesForPreset(config.preset, options?.sampleBasePath, {
+        sampleRate,
         signal: options?.signal,
-        onProgress: options?.onSampleProgress,
-      },
-    );
+        onProgress: trackSampleProgress,
+      });
+      usedStudioSamples = samplesLoaded;
+    }
+    samplesMs = perfNowMs() - samplesStart;
     if (options?.signal?.aborted) {
       throw new DOMException('Conversion canceled', 'AbortError');
     }
   }
 
-  options?.onPhaseChange?.('rendering');
+  let audioBuffer: AudioBuffer;
+  let mixMs = 0;
+  let reverbMs = 0;
 
-  const toneBuf = await Tone.Offline(
-    async () => {
-      if (config.preset !== 'salamander') {
-        const samplesLoaded = await prepareSamplesForPreset(config.preset, options?.sampleBasePath);
-        usedStudioSamples = samplesLoaded && isGrandPreset(config.preset);
-      }
+  if (config.preset === 'salamander') {
+    // 2A. Ultra-fast direct Float32 offline mixer for Salamander (50x-150x faster than node-per-note OfflineAudioContext)
+    options?.onPhaseChange?.('rendering');
+    const directRes = await renderSalamanderOfflineDirect(
+      midi,
+      audibleNotes,
+      config,
+      startTime,
+      renderDuration,
+      sampleRate,
+      rate,
+      {
+        sampleBasePath: options?.sampleBasePath,
+        maxPolyphony: options?.maxPolyphony ?? DEFAULT_REFERENCE_GRAND_CONFIG.offlineMaxPolyphony,
+        salamanderOverrides: options?.salamanderOverrides,
+        signal: options?.signal,
+        onMixProgress: (fraction, renderedNotes, totalNotes) => {
+          options?.onRenderProgress?.(fraction * 0.85, {
+            currentSec: fraction * renderDuration,
+            totalSec: renderDuration,
+            renderedNotes,
+            totalNotes,
+            substage: 'mixing',
+          });
+        },
+        onReverbProgress: (fraction, currentSec, totalSec) => {
+          if (fraction === 0) {
+            options?.onPhaseChange?.('reverb');
+          }
+          options?.onRenderProgress?.(0.85 + fraction * 0.15, {
+            currentSec,
+            totalSec,
+            renderedNotes: audibleNotes.length,
+            totalNotes: audibleNotes.length,
+            substage: 'reverb',
+          });
+        },
+      },
+    );
+    audioBuffer = directRes.audioBuffer;
+    usedStudioSamples = directRes.usedStudioSamples;
+    mixMs = directRes.mixMs;
+    reverbMs = directRes.reverbMs;
+  } else {
+    // 2B. Fast chunk-scheduled OfflineAudioContext for other presets (skips Tone._renderClock & double Reverb.generate)
+    options?.onPhaseChange?.('rendering');
+    const renderStart = perfNowMs();
+    const originalContext = Tone.getContext();
+    const offlineCtx = new Tone.OfflineContext(2, renderDuration, sampleRate);
+    Tone.setContext(offlineCtx);
 
-      const salCfg = resolveSalamanderConfig(options?.salamanderOverrides);
-      const gain = new Tone.Gain(
-        config.preset === 'salamander' && salCfg.diagnosticRawBypass ? 1.0 : config.masterVolume,
-      );
+    const rawCtx = offlineCtx.rawContext as unknown as OfflineAudioContext;
+    let grand: ConcertGrandInstrument | RichGrandInstrument | ReferenceGrandInstrument | null = null;
+    let synth: Tone.PolySynth | null = null;
+
+    try {
+      const gain = new Tone.Gain(config.masterVolume);
       if (config.preset === 'rich-grand') {
         const ceiling = new Tone.WaveShaper(createSoftCeilingCurve(0.64, 0.94, 4097));
         ceiling.oversample = '2x';
@@ -1320,73 +1463,51 @@ export async function renderMidiMasterAudio(
         guard.oversample = '2x';
         guard.toDestination();
         gain.connect(guard);
-      } else if (
-        config.preset === 'salamander' &&
-        !salCfg.bypassPeakGuard &&
-        !salCfg.diagnosticRawBypass
-      ) {
-        const guard = new Tone.WaveShaper(
-          createTransparentPeakGuardCurve(salCfg.peakGuardKnee, salCfg.peakGuardCeiling, 4097),
-        );
-        guard.oversample = '2x';
-        guard.toDestination();
-        gain.connect(guard);
       } else {
         gain.toDestination();
       }
 
-      if (config.preset === 'salamander') {
-        const salBus = createSalamanderMasterBus(gain, config, options?.salamanderOverrides);
-        await salBus.reverb.generate();
-        const maxPoly = options?.maxPolyphony ?? DEFAULT_REFERENCE_GRAND_CONFIG.offlineMaxPolyphony;
-        const grand = new SalamanderGrandInstrument(salBus.input, {
-          maxPolyphony: maxPoly,
-          basePath: options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
-          configOverrides: { ...options?.salamanderOverrides, bypassPeakGuard: true },
-        });
-        grand.setNoteRelease(config.noteRelease ?? 0.38);
+      // Fast cached stereo room reverb via native ConvolverNode (skips 2x Tone.Reverb OfflineContexts)
+      const reverbWet = resolveReverbWet(config.preset, config.reverbWet);
+      let eqDestination: Tone.ToneAudioNode | AudioNode = gain;
+      if (reverbWet > 0.001) {
+        const reverbInput = offlineCtx.createGain();
+        const dryPass = offlineCtx.createGain();
+        dryPass.gain.value = 1 - reverbWet;
+        const wetSend = offlineCtx.createGain();
+        wetSend.gain.value = reverbWet;
 
-        for (const tr of midi.tracks) {
-          const curve = buildTrackGainAutomation(tr, midi.tracks);
-          if (curve.length > 1 || (curve[0] && Math.abs(curve[0].gain - 1) > 1e-4)) {
-            grand.setTrackGainSchedule(tr.index, curve, startTime, rate);
-          }
-        }
-
-        for (const note of audibleNotes) {
-          const effectiveDur = note.audioDuration ?? note.duration;
-          const noteEnd = note.time + effectiveDur;
-          const relSongTime = Math.max(0, note.time - startTime);
-          const relAudioTime = relSongTime / rate;
-          if (relAudioTime >= renderDuration) continue;
-          const remainingSongDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
-          const durAudio = Math.max(
-            0.04,
-            Math.min(remainingSongDur / rate, renderDuration - relAudioTime),
-          );
-          grand.triggerAttackRelease(note.midi, durAudio, relAudioTime, note.velocity, {
-            softPedal: note.softPedal,
-            releaseScale: note.pedalReleaseScale,
-            panOffset: note.panOffset,
-            trackIndex: note.trackIndex,
-          });
-        }
-        return;
-      }
-
-      const reverb = new Tone.Reverb({
-        decay:
+        const decaySec =
           config.preset === 'reference-grand'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomDecaySec
-            : 1.25,
-        preDelay:
+            : 1.25;
+        const preDelaySec =
           config.preset === 'reference-grand'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.roomPreDelaySec
-            : 0.012,
-        wet: resolveReverbWet(config.preset, config.reverbWet),
-      }).connect(gain);
-      await reverb.generate();
-      const eq = new Tone.EQ3({ low: config.eqLow, mid: 0, high: config.eqHigh }).connect(reverb);
+            : 0.012;
+        const ir = getCachedRoomReverbIr(sampleRate, decaySec, preDelaySec);
+        const irBuf = offlineCtx.createBuffer(2, ir.left.length, sampleRate);
+        irBuf.getChannelData(0).set(ir.left);
+        irBuf.getChannelData(1).set(ir.right);
+
+        const convolver = offlineCtx.createConvolver();
+        convolver.normalize = true;
+        convolver.buffer = irBuf;
+
+        reverbInput.connect(dryPass);
+        Tone.connect(dryPass, gain);
+        reverbInput.connect(wetSend);
+        wetSend.connect(convolver);
+        Tone.connect(convolver, gain);
+        eqDestination = reverbInput;
+      }
+
+      const eq = new Tone.EQ3({ low: config.eqLow, mid: 0, high: config.eqHigh });
+      if (eqDestination instanceof Tone.ToneAudioNode) {
+        eq.connect(eqDestination);
+      } else {
+        Tone.connect(eq, eqDestination);
+      }
 
       if (isGrandPreset(config.preset)) {
         const maxPoly =
@@ -1394,7 +1515,7 @@ export async function renderMidiMasterAudio(
           (config.preset === 'reference-grand'
             ? DEFAULT_REFERENCE_GRAND_CONFIG.offlineMaxPolyphony
             : 192);
-        const grand =
+        grand =
           config.preset === 'reference-grand'
             ? new ReferenceGrandInstrument(eq, { maxPolyphony: maxPoly })
             : config.preset === 'rich-grand'
@@ -1408,67 +1529,146 @@ export async function renderMidiMasterAudio(
             grand.setTrackGainSchedule(tr.index, curve, startTime, rate);
           }
         }
-
-        for (const note of audibleNotes) {
-          const effectiveDur = note.audioDuration ?? note.duration;
-          const noteEnd = note.time + effectiveDur;
-          const relSongTime = Math.max(0, note.time - startTime);
-          const relAudioTime = relSongTime / rate;
-          if (relAudioTime >= renderDuration) continue;
-          const remainingSongDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
-          const durAudio = Math.max(
-            0.04,
-            Math.min(remainingSongDur / rate, renderDuration - relAudioTime),
-          );
-          grand.triggerAttackRelease(note.midi, durAudio, relAudioTime, note.velocity, {
-            softPedal: note.softPedal,
-            releaseScale: note.pedalReleaseScale,
-            panOffset: note.panOffset,
-            trackIndex: note.trackIndex,
-          });
-        }
       } else {
-        const synth = createSynthForPreset(config.preset).connect(eq);
+        synth = createSynthForPreset(config.preset).connect(eq);
         synth.maxPolyphony = Math.min(128, options?.maxPolyphony ?? 96);
+      }
 
-        for (const note of audibleNotes) {
+      // Pre-sort notes by relative audio onset time for clean chunked scheduling
+      const scheduledEvents = audibleNotes
+        .map((note) => {
           const effectiveDur = note.audioDuration ?? note.duration;
           const noteEnd = note.time + effectiveDur;
           const relSongTime = Math.max(0, note.time - startTime);
           const relAudioTime = relSongTime / rate;
-          if (relAudioTime >= renderDuration) continue;
           const remainingSongDur = note.time < startTime ? noteEnd - startTime : effectiveDur;
           const durAudio = Math.max(
             0.04,
             Math.min(remainingSongDur / rate, renderDuration - relAudioTime),
           );
-          const exprMult = note.expressionGain ?? 1;
-          const softMult = note.softPedal ? 1 - 0.25 * note.softPedal : 1;
-          synth.triggerAttackRelease(
-            midiNumberToFrequency(note.midi),
-            durAudio,
-            relAudioTime,
-            Math.min(1, Math.max(0.015, note.velocity * exprMult * softMult)),
-          );
+          return { note, relAudioTime, durAudio };
+        })
+        .filter((ev) => ev.relAudioTime < renderDuration)
+        .sort((a, b) => a.relAudioTime - b.relAudioTime);
+
+      let eventCursor = 0;
+      const scheduleUpTo = (horizonSec: number): void => {
+        const prevCtx = Tone.getContext();
+        Tone.setContext(offlineCtx);
+        try {
+          while (eventCursor < scheduledEvents.length) {
+            const ev = scheduledEvents[eventCursor]!;
+            if (ev.relAudioTime > horizonSec) break;
+            if (grand) {
+              grand.triggerAttackRelease(ev.note.midi, ev.durAudio, ev.relAudioTime, ev.note.velocity, {
+                softPedal: ev.note.softPedal,
+                releaseScale: ev.note.pedalReleaseScale,
+                panOffset: ev.note.panOffset,
+                trackIndex: ev.note.trackIndex,
+              });
+            } else if (synth) {
+              const exprMult = ev.note.expressionGain ?? 1;
+              const softMult = ev.note.softPedal ? 1 - 0.25 * ev.note.softPedal : 1;
+              synth.triggerAttackRelease(
+                midiNumberToFrequency(ev.note.midi),
+                ev.durAudio,
+                ev.relAudioTime,
+                Math.min(1, Math.max(0.015, ev.note.velocity * exprMult * softMult)),
+              );
+            }
+            eventCursor++;
+          }
+        } finally {
+          Tone.setContext(prevCtx);
         }
+      };
+
+      const canSuspend = typeof rawCtx.suspend === 'function' && renderDuration > 6;
+      const chunkSec = Math.max(6, Math.min(10, renderDuration / 10));
+      let abortedMidRender = false;
+
+      if (canSuspend) {
+        // Schedule first chunk [0, chunkSec] and register suspend checkpoints to prune finished nodes
+        scheduleUpTo(chunkSec);
+        options?.onRenderProgress?.(0, {
+          currentSec: 0,
+          totalSec: renderDuration,
+          renderedNotes: eventCursor,
+          totalNotes: scheduledEvents.length,
+          substage: 'mixing',
+        });
+
+        const scheduleCheckpoint = (t: number): void => {
+          if (t >= renderDuration - 0.1) return;
+          rawCtx
+            .suspend(t)
+            .then(async () => {
+              if (options?.signal?.aborted) {
+                abortedMidRender = true;
+                return rawCtx.resume();
+              }
+              grand?.pruneFinishedOfflineVoices(t);
+              scheduleUpTo(t + chunkSec);
+              options?.onRenderProgress?.(Math.min(0.98, t / renderDuration), {
+                currentSec: t,
+                totalSec: renderDuration,
+                renderedNotes: eventCursor,
+                totalNotes: scheduledEvents.length,
+                substage: 'mixing',
+              });
+              await yieldCooperative();
+              scheduleCheckpoint(t + chunkSec);
+              return rawCtx.resume();
+            })
+            .catch(() => {
+              // Ignore if offline context has already settled
+            });
+        };
+        scheduleCheckpoint(chunkSec);
+      } else {
+        scheduleUpTo(renderDuration + 1);
       }
-    },
-    renderDuration,
-    2,
-    sampleRate,
-  );
+
+      // Restore live Tone context BEFORE awaiting startRendering so UI/other code sees originalContext
+      Tone.setContext(originalContext);
+      audioBuffer = await rawCtx.startRendering();
+      if (abortedMidRender || options?.signal?.aborted) {
+        throw new DOMException('Conversion canceled', 'AbortError');
+      }
+      options?.onRenderProgress?.(1, {
+        currentSec: renderDuration,
+        totalSec: renderDuration,
+        renderedNotes: scheduledEvents.length,
+        totalNotes: scheduledEvents.length,
+        substage: 'mixing',
+      });
+    } finally {
+      Tone.setContext(originalContext);
+    }
+    mixMs = perfNowMs() - renderStart;
+  }
 
   if (options?.signal?.aborted) {
     throw new DOMException('Conversion canceled', 'AbortError');
   }
 
+  const postStart = perfNowMs();
   options?.onPhaseChange?.('postprocess');
-  const audioBuffer = toneBuf.get()!;
+  options?.onRenderProgress?.(1, {
+    currentSec: renderDuration,
+    totalSec: renderDuration,
+    renderedNotes: audibleNotes.length,
+    totalNotes: audibleNotes.length,
+    substage: 'postprocess',
+  });
+  await yieldCooperative();
+
   const stats = postProcessAudioBuffer(audioBuffer, {
     normalizePeak: options?.normalizePeak ?? false,
     preventClipping: options?.preventClipping ?? true,
     applyTailFade: Boolean(options?.includeDecayTail),
   });
+  const postProcessMs = perfNowMs() - postStart;
 
   return {
     audioBuffer,
@@ -1478,6 +1678,14 @@ export async function renderMidiMasterAudio(
     peakDb: stats.peakDb,
     rmsDb: stats.rmsDb,
     usedStudioSamples,
+    timings: {
+      samplesMs,
+      mixMs,
+      reverbMs,
+      postProcessMs,
+      noteCount: audibleNotes.length,
+      sampleStats,
+    },
   };
 }
 
