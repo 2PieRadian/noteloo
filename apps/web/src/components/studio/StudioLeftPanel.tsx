@@ -153,7 +153,7 @@ export function StudioLeftPanel(): React.JSX.Element {
         className="flex h-full flex-col"
       >
         <div className="border-b border-[#292933] px-2.5 py-2">
-          <TabsList className="grid w-full grid-cols-5 h-8">
+          <TabsList className="grid w-full grid-cols-5 h-auto">
             <TabsTrigger value="midi" className="text-[11px] px-1">
               MIDI
             </TabsTrigger>
@@ -172,7 +172,7 @@ export function StudioLeftPanel(): React.JSX.Element {
           </TabsList>
         </div>
 
-        <ScrollArea viewportRef={scrollViewportRef} className="flex-1 p-3">
+        <ScrollArea viewportRef={scrollViewportRef} className="flex-1" viewportClassName="p-3">
           {/* MIDI & TRACKS */}
           <TabsContent value="midi" className="mt-0 space-y-4">
             <div className="space-y-2">

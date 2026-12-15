@@ -218,7 +218,7 @@ export function StudioRightPanel(): React.JSX.Element {
           </div>
         </div>
 
-        <ScrollArea viewportRef={scrollViewportRef} className="flex-1 px-3 py-3">
+        <ScrollArea viewportRef={scrollViewportRef} className="flex-1" viewportClassName="px-3 py-3">
           <div className="space-y-3">
             {/* ==================== PIANO TAB ==================== */}
             {selection.kind === 'piano' && (
