@@ -466,7 +466,7 @@ export const AudioEngineConfigSchema = z.object({
   reverbWet: z.number().min(0).max(1),
   eqLow: z.number().min(-12).max(12),
   eqHigh: z.number().min(-12).max(12),
-  playbackRate: z.number().min(0.25).max(2),
+  playbackRate: z.number().min(0.1).max(2),
   noteRelease: z.number().min(0.05).max(3.0).default(0.38),
   sustainMode: SustainModeSchema.default('auto'),
   sustainAmount: z.number().min(0).max(1).default(0.65),

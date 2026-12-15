@@ -1049,7 +1049,7 @@ export class PianoAudioEngine {
   triggerPlayableNote(note: AudioPlayableNote, playbackRate = 1): void {
     if (this.playbackNotesMuted) return;
     if (!this.grandPiano && !this.synth) return;
-    const rate = Math.max(0.25, playbackRate);
+    const rate = Math.max(0.1, playbackRate);
     const effectiveDuration = note.audioDuration ?? note.duration;
     const durAudio = Math.max(0.05, effectiveDuration / rate);
     const triggerAudioTime = Tone.now();

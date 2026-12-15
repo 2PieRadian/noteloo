@@ -942,7 +942,7 @@ export class PracticeSessionEngine {
     playbackRate: number,
   ): PracticeNoteInputResult {
     // Allow a comfortable musical timing window (scales slightly at slower speeds)
-    const rate = Math.max(0.25, playbackRate);
+    const rate = Math.max(0.1, playbackRate);
     const hitWindowSongSec = PLAY_ALONG_BASE_HIT_WINDOW_SEC * Math.max(0.65, Math.min(1.5, rate));
     const notes = this.plan.allPlayableNotes;
     const minTime = this.songTime - hitWindowSongSec;
@@ -1031,7 +1031,7 @@ export class PracticeSessionEngine {
     }
 
     if (this.mode === 'wait') {
-      const rate = Math.max(0.25, playbackRate);
+      const rate = Math.max(0.1, playbackRate);
       let proposedTime = this.songTime + safeDt * rate;
 
       // Consume any already-satisfied steps smoothly without freezing
@@ -1090,7 +1090,7 @@ export class PracticeSessionEngine {
       }
     } else {
       // Play-Along Mode: continuous playback, never waits for user input
-      const rate = Math.max(0.25, playbackRate);
+      const rate = Math.max(0.1, playbackRate);
       const nextTime =
         typeof externalSongTime === 'number'
           ? externalSongTime

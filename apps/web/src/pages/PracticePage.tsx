@@ -113,7 +113,7 @@ const QWERTY_SEMITONE_OFFSETS: Record<string, number> = {
   ';': 16,
 };
 
-const QUICK_SPEED_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+const QUICK_SPEED_PRESETS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
 function MetronomeIcon({ className }: { className?: string }): React.JSX.Element {
   return (
@@ -488,7 +488,7 @@ export function PracticePage(): React.JSX.Element {
   // Sync playback rate seamlessly in real time
   const applyPlaybackRate = useCallback(
     (nextRate: number) => {
-      const clamped = Math.min(2, Math.max(0.25, Number(nextRate.toFixed(4))));
+      const clamped = Math.min(2, Math.max(0.1, Number(nextRate.toFixed(4))));
       setPlaybackRate(clamped);
       playbackRateRef.current = clamped;
       midiAudioEngine.setPlaybackRate(clamped);
@@ -1108,7 +1108,7 @@ export function PracticePage(): React.JSX.Element {
 
   // Tempo/BPM math
   const effectiveBpm = Math.max(1, Math.round(midiBpmAtPlayhead * playbackRate));
-  const minBpm = Math.max(15, Math.round(midiBpmAtPlayhead * 0.25));
+  const minBpm = Math.max(4, Math.round(midiBpmAtPlayhead * 0.1));
   const maxBpm = Math.min(480, Math.round(midiBpmAtPlayhead * 2));
   const [bpmDraft, setBpmDraft] = useState(String(effectiveBpm));
   useEffect(() => {
@@ -1667,7 +1667,7 @@ export function PracticePage(): React.JSX.Element {
                   MIDI Pedal Prompts
                 </Badge>
                 <Badge variant="secondary" className="text-[10px]">
-                  0.25x – 2.0x Tempo
+                  0.1x – 2.0x Tempo
                 </Badge>
                 <Badge variant="cyan" className="text-[10px]">
                   2D 88 &amp; 61 Keys
@@ -2080,7 +2080,7 @@ export function PracticePage(): React.JSX.Element {
                   <Slider
                     aria-label="Practice Speed Slider"
                     value={[playbackRate]}
-                    min={0.25}
+                    min={0.1}
                     max={2}
                     step={0.05}
                     onValueChange={([v]) => v !== undefined && applyPlaybackRate(v)}

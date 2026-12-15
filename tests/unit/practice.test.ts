@@ -350,21 +350,28 @@ describe('PracticeSessionEngine — Play-Along Mode (Continuous Playback)', () =
     const engine = new PracticeSessionEngine(plan, 'play-along');
     engine.start();
 
-    // Advance at 0.5x speed for 1.0s real time -> 0.5s song time
+    // Advance at 0.1x speed for 1.0s real time -> 0.1s song time
     for (let k = 0; k < 10; k++) {
-      const adv = engine.advance(0.1, 0.5, k * 0.1);
+      const adv = engine.advance(0.1, 0.1, k * 0.1);
       expect(adv.isWaitingForInput).toBe(false);
     }
-    expect(engine.getSongTime()).toBeCloseTo(0.5, 3);
+    expect(engine.getSongTime()).toBeCloseTo(0.1, 4);
 
-    // Hit p1 (C4) right on time
-    const hit1 = engine.handleUserNoteOn(60, 0.85, 1.0, 0.5);
+    // Advance at 0.5x speed for 1.0s real time -> +0.5s song time (total 0.6s)
+    for (let k = 0; k < 10; k++) {
+      const adv = engine.advance(0.1, 0.5, 1.0 + k * 0.1);
+      expect(adv.isWaitingForInput).toBe(false);
+    }
+    expect(engine.getSongTime()).toBeCloseTo(0.6, 3);
+
+    // Hit p1 (C4 at 0.5s) right within window
+    const hit1 = engine.handleUserNoteOn(60, 0.85, 2.0, 0.5);
     expect(hit1.outcome).toBe('correct');
     expect(engine.getStats().correctHits).toBe(1);
 
     // Skip p2 (D4) and keep advancing past its hit window at 2.0x speed
     for (let k = 0; k < 6; k++) {
-      engine.advance(0.1, 2.0, 1.1 + k * 0.1);
+      engine.advance(0.1, 2.0, 2.1 + k * 0.1);
     }
     // Song time is now ~1.7s -> p2 at 1.0s is missed
     expect(engine.getStats().missedNotes).toBeGreaterThanOrEqual(1);
