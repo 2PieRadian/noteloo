@@ -1179,23 +1179,12 @@ export function PracticePage(): React.JSX.Element {
 
       {/* Practice Header Bar */}
       <header className="flex flex-col gap-2.5 border-b border-[#292933] bg-[#121216] px-4 py-3">
-        {/* Top Row: Page Title + Active Piece (Left) & Song / Stage Utilities (Right) */}
+        {/* Top Row: Page Title (Left) & Song / Stage Utilities (Right) */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-sm font-semibold tracking-tight text-[#E4E4E7]">
-                Piano Practice
-              </h1>
-              {midi && (
-                <Badge
-                  variant="secondary"
-                  className="max-w-[240px] truncate font-mono text-[10px] text-[#22D3EE]"
-                  title={songTitle}
-                >
-                  {songTitle}
-                </Badge>
-              )}
-            </div>
+            <h1 className="font-display text-sm font-semibold tracking-tight text-[#E4E4E7]">
+              Piano Practice
+            </h1>
             <p className="text-[11px] text-[#A1A1AA]">
               {practiceMode === 'wait'
                 ? 'Wait Mode — notes advance only when you press the right keys'
@@ -1372,9 +1361,24 @@ export function PracticePage(): React.JSX.Element {
           </div>
         </div>
 
-        {/* Bottom Row: Practice Mode, Keyboard Layout, Hands (Left) & Hardware Piano Input (Right) */}
+        {/* Bottom Row: MIDI File Name (Left) & All Practice Controls (Right) */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#292933]/70 pt-2.5">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {midi ? (
+              <Badge
+                variant="secondary"
+                className="inline-flex h-8 max-w-[320px] items-center gap-1.5 px-2.5 font-mono text-xs text-[#22D3EE]"
+                title={midi.fileName || songTitle}
+              >
+                <Music className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{songTitle}</span>
+              </Badge>
+            ) : (
+              <span className="text-xs text-[#A1A1AA]">No MIDI loaded</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {/* Practice Mode Switcher */}
             <div
               className="flex h-8 items-center rounded-lg border border-[#292933] bg-[#09090B] p-0.5"
@@ -1440,10 +1444,8 @@ export function PracticePage(): React.JSX.Element {
                 <SelectItem value="left">Left Hand</SelectItem>
               </SelectContent>
             </Select>
-          </div>
 
-          {/* Hardware MIDI Device Selector & Connect */}
-          <div className="flex flex-wrap items-center gap-2">
+            {/* Hardware MIDI Device Selector & Connect */}
             {midiConnected && (
               <Select
                 value={selectedDeviceId}
