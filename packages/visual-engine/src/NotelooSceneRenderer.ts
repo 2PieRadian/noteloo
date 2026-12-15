@@ -12,9 +12,17 @@ import {
   PIANO_WHITE_KEY_DEPTH,
   PIANO_WHITE_KEY_HEIGHT,
   PIANO_WHITE_KEY_WIDTH,
+  PRACTICE_KEY_CORRECT,
+  PRACTICE_KEY_NONE,
+  PRACTICE_KEY_USER_FREE,
+  PRACTICE_KEY_WAITING_LEFT,
+  PRACTICE_KEY_WAITING_RIGHT,
+  PRACTICE_KEY_WRONG,
   queryVisibleNotes,
+  resolvePracticeNoteHand,
   type FlattenedMidiIndex,
   type PianoKeyGeometry,
+  type PracticeHandFilter,
 } from '@noteloo/midi-engine';
 import {
   QUALITY_PRESETS,
@@ -766,6 +774,21 @@ export interface CameraPose {
   fov: number;
 }
 
+export interface PracticeOverlayState {
+  /** Per-key highlight codes (length 88, indexed by midi - 21). */
+  keyStates: Uint8Array;
+  /** Notes already hit by the user (tinted emerald as they pass). */
+  hitNoteIds?: ReadonlySet<string>;
+  /** Notes currently paused at the hit-line waiting for user input. */
+  waitingNoteIds?: ReadonlySet<string>;
+  /** When true, 2D keyboard colors are driven solely by Practice guidance & user input. */
+  overrideKeyHighlights?: boolean;
+  /** Whether playback is currently paused waiting for the user's key press. */
+  isWaitingForInput?: boolean;
+  /** Active hand filter so non-practiced hand falling notes dim gracefully. */
+  practiceHand?: PracticeHandFilter;
+}
+
 function roundPoseCoord(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
@@ -795,6 +818,12 @@ export class NotelooSceneRenderer {
   private midiIndex: FlattenedMidiIndex = buildMidiIndex(null);
   private currentAspect = 16 / 9;
   private liveNoteMode = false;
+  private practiceOverlay: PracticeOverlayState | null = null;
+  private readonly practiceWhiteColor = new THREE.Color('#FFFFFF');
+  private readonly practiceCorrectColor = new THREE.Color('#22C55E');
+  private readonly practiceWrongColor = new THREE.Color('#EF4444');
+  private readonly practiceUserFreeColor = new THREE.Color('#38BDF8');
+  private readonly practiceWaitingHitLineColor = new THREE.Color('#F59E0B');
 
   // Scene elements
   private skyMesh!: THREE.Mesh;
@@ -1569,6 +1598,23 @@ export class NotelooSceneRenderer {
     }
   }
 
+  /**
+   * Enables or clears 2D Practice Mode visual overrides (target key highlights,
+   * correct/wrong user feedback, hit-note tinting, and non-practiced hand dimming).
+   */
+  setPracticeOverlay(overlay: PracticeOverlayState | null): void {
+    this.practiceOverlay = overlay;
+    if (this.noteMaterial) {
+      const bgOpacity = Math.min(1, Math.max(0, this.config.notes.backgroundOpacity ?? 1));
+      const needsAlpha =
+        Boolean(overlay) || !isNoteMaterialOpaque(bgOpacity, this.config.notes.velocityOpacity);
+      if (this.noteMaterial.transparent !== needsAlpha) {
+        this.noteMaterial.transparent = needsAlpha;
+        this.noteMaterial.needsUpdate = true;
+      }
+    }
+  }
+
   setQuality(quality: QualityLevel): void {
     this.quality = quality;
     const preset = QUALITY_PRESETS[quality];
@@ -1651,7 +1697,8 @@ export class NotelooSceneRenderer {
     this.noteUniforms.uBackgroundColor.value.set(next.notes.backgroundColor ?? '#121216');
     const bgOpacity = Math.min(1, Math.max(0, next.notes.backgroundOpacity ?? 1));
     this.noteUniforms.uBackgroundOpacity.value = bgOpacity;
-    const isOpaqueNotes = isNoteMaterialOpaque(bgOpacity, next.notes.velocityOpacity);
+    const isOpaqueNotes =
+      !this.practiceOverlay && isNoteMaterialOpaque(bgOpacity, next.notes.velocityOpacity);
     if (this.noteMaterial.transparent === isOpaqueNotes) {
       this.noteMaterial.transparent = !isOpaqueNotes;
       this.noteMaterial.needsUpdate = true;
@@ -1997,6 +2044,7 @@ export class NotelooSceneRenderer {
     velocity: number,
     is2D: boolean,
     xScale2D: number,
+    opacityScale = 1,
   ): boolean {
     const { notes: noteCfg } = this.config;
     const velWidthScale = noteCfg.velocityWidth ? 0.72 + velocity * 0.45 : 1;
@@ -2045,10 +2093,8 @@ export class NotelooSceneRenderer {
     this.dummy.updateMatrix();
     this.noteMesh.setMatrixAt(instanceIdx, this.dummy.matrix);
     this.noteMesh.setColorAt(instanceIdx, this.tempColor);
-    this.noteOpacityArray[instanceIdx] = resolveNoteInstanceOpacity(
-      noteCfg.velocityOpacity,
-      velocity,
-    );
+    this.noteOpacityArray[instanceIdx] =
+      resolveNoteInstanceOpacity(noteCfg.velocityOpacity, velocity) * opacityScale;
     const notchOffset = instanceIdx * 4;
     this.noteNotchArray[notchOffset] = leftInset;
     this.noteNotchArray[notchOffset + 1] = rightInset;
@@ -2257,6 +2303,9 @@ export class NotelooSceneRenderer {
         );
       }
 
+      const practiceOverlay = is2D ? this.practiceOverlay : null;
+      const waitPulse = practiceOverlay ? 0.5 + 0.5 * Math.sin(this.elapsedClock * 6.5) : 0;
+
       for (let i = 0; i < this.noteLayoutPool.count && renderedNotes < MAX_FALLING_NOTES; i++) {
         const rect = this.noteLayoutPool.items[i]!;
         if (!rect.active) continue;
@@ -2267,6 +2316,25 @@ export class NotelooSceneRenderer {
         if (!keyGeo) continue;
 
         this.resolveNoteColor(n, this.tempColor);
+        let noteOpacityScale = 1;
+
+        if (practiceOverlay) {
+          const track = this.midiIndex.trackByIndex.get(n.trackIndex);
+          const noteHand = resolvePracticeNoteHand(n, track);
+          const isNonPracticedHand =
+            practiceOverlay.practiceHand &&
+            practiceOverlay.practiceHand !== 'both' &&
+            noteHand !== practiceOverlay.practiceHand;
+
+          if (isNonPracticedHand) {
+            noteOpacityScale = 0.28;
+          } else if (practiceOverlay.waitingNoteIds?.has(n.id)) {
+            this.tempColor.lerp(this.practiceWhiteColor, 0.22 + waitPulse * 0.22);
+          } else if (practiceOverlay.hitNoteIds?.has(n.id)) {
+            this.tempColor.lerp(this.practiceCorrectColor, 0.65);
+          }
+        }
+
         if (
           this.emitNoteRectInstance(
             renderedNotes,
@@ -2277,6 +2345,7 @@ export class NotelooSceneRenderer {
             n.velocity,
             is2D,
             xScale2D,
+            noteOpacityScale,
           )
         ) {
           renderedNotes += 1;
@@ -2314,12 +2383,68 @@ export class NotelooSceneRenderer {
     let lightningSegCount = 0;
 
     if (is2D) {
+      const practiceOverlay = this.practiceOverlay;
       const highlight2D = pianoCfg.keyPressGlow2D ?? true;
+      const waitPulse = practiceOverlay ? 0.5 + 0.5 * Math.sin(this.elapsedClock * 6.5) : 0;
+
+      if (this.key2DHitLineMat && practiceOverlay) {
+        if (practiceOverlay.isWaitingForInput) {
+          this.key2DHitLineMat.color
+            .copy(this.practiceWaitingHitLineColor)
+            .lerp(this.practiceWhiteColor, waitPulse * 0.25);
+          this.key2DHitLineMat.opacity = 0.7 + waitPulse * 0.25;
+        } else {
+          this.key2DHitLineMat.color.set(pianoCfg.accentGlowColor);
+          this.key2DHitLineMat.opacity = 0.55;
+        }
+      }
+
       for (let k = 0; k < this.key2DEntries.length; k++) {
         const entry2D = this.key2DEntries[k]!;
         const keyIdx = entry2D.midi - 21;
-        const vel = this.activeKeyVelocities[keyIdx] ?? 0;
         const baseColorObj = entry2D.isBlack ? this.baseBlackColor : this.baseWhiteColor;
+
+        if (practiceOverlay) {
+          const pState = practiceOverlay.keyStates[keyIdx] ?? PRACTICE_KEY_NONE;
+          if (pState === PRACTICE_KEY_WAITING_LEFT) {
+            this.tempColor.set(noteCfg.leftHandColor);
+            const blend = entry2D.isBlack ? 0.72 + waitPulse * 0.24 : 0.65 + waitPulse * 0.28;
+            entry2D.material.color.copy(baseColorObj).lerp(this.tempColor, blend);
+            entry2D.isResting = false;
+            continue;
+          }
+          if (pState === PRACTICE_KEY_WAITING_RIGHT) {
+            this.tempColor.set(noteCfg.rightHandColor);
+            const blend = entry2D.isBlack ? 0.72 + waitPulse * 0.24 : 0.65 + waitPulse * 0.28;
+            entry2D.material.color.copy(baseColorObj).lerp(this.tempColor, blend);
+            entry2D.isResting = false;
+            continue;
+          }
+          if (pState === PRACTICE_KEY_CORRECT) {
+            entry2D.material.color.copy(baseColorObj).lerp(this.practiceCorrectColor, 0.92);
+            entry2D.isResting = false;
+            continue;
+          }
+          if (pState === PRACTICE_KEY_WRONG) {
+            entry2D.material.color.copy(baseColorObj).lerp(this.practiceWrongColor, 0.94);
+            entry2D.isResting = false;
+            continue;
+          }
+          if (pState === PRACTICE_KEY_USER_FREE) {
+            entry2D.material.color.copy(baseColorObj).lerp(this.practiceUserFreeColor, 0.84);
+            entry2D.isResting = false;
+            continue;
+          }
+          if (practiceOverlay.overrideKeyHighlights) {
+            if (!entry2D.isResting) {
+              entry2D.material.color.copy(baseColorObj);
+              entry2D.isResting = true;
+            }
+            continue;
+          }
+        }
+
+        const vel = this.activeKeyVelocities[keyIdx] ?? 0;
         if (vel > 0.01 && highlight2D) {
           const hand = this.activeKeyHands[keyIdx] === 1 ? 'left' : 'right';
           const activeCol = resolvePressedKeyColor(

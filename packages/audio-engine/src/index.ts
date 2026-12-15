@@ -361,6 +361,7 @@ export class PianoAudioEngine {
   private scheduledNextIndex = 0;
   private lastScheduledSongTime = -Infinity;
   private activeNotes: AudioPlayableNote[] = [];
+  private playbackNotesMuted = false;
   private loopRange: { enabled: boolean; start: number; end: number } | null = null;
   private sustainDown = false;
   private pedalSustainDown = false;
@@ -1021,11 +1022,64 @@ export class PianoAudioEngine {
   }
 
   /**
+   * Mutes or unmutes scheduled MIDI playback notes without stopping the audio clock
+   * or metronome — ideal for practicing along to silent falling notes.
+   */
+  setPlaybackNotesMuted(muted: boolean): void {
+    const next = Boolean(muted);
+    if (this.playbackNotesMuted === next) return;
+    this.playbackNotesMuted = next;
+    if (next) {
+      this.grandPiano?.releaseAll();
+      this.synth?.releaseAll();
+    } else if (this.isPlaying) {
+      const nowSong = this.getCurrentSongTime();
+      this.scheduledNextIndex = this.findStartIndex(this.activeNotes, nowSong);
+    }
+  }
+
+  isPlaybackNotesMuted(): boolean {
+    return this.playbackNotesMuted;
+  }
+
+  /**
+   * Triggers a single MIDI note immediately using the active instrument voice
+   * (used by Practice Wait Mode for accompaniment hand or step playback).
+   */
+  triggerPlayableNote(note: AudioPlayableNote, playbackRate = 1): void {
+    if (this.playbackNotesMuted) return;
+    if (!this.grandPiano && !this.synth) return;
+    const rate = Math.max(0.25, playbackRate);
+    const effectiveDuration = note.audioDuration ?? note.duration;
+    const durAudio = Math.max(0.05, effectiveDuration / rate);
+    const triggerAudioTime = Tone.now();
+    if (this.grandPiano) {
+      const vel =
+        note.expressionGain !== undefined
+          ? Math.min(1, Math.max(0.015, note.velocity * note.expressionGain))
+          : note.velocity;
+      this.grandPiano.triggerAttackRelease(note.midi, durAudio, triggerAudioTime, vel, {
+        softPedal: note.softPedal,
+        releaseScale: note.pedalReleaseScale,
+        panOffset: note.panOffset,
+      });
+    } else if (this.synth) {
+      const freq = midiNumberToFrequency(note.midi);
+      const vel =
+        note.expressionGain !== undefined
+          ? Math.min(1, Math.max(0.015, note.velocity * note.expressionGain))
+          : note.velocity;
+      const softScale = note.softPedal ? 1 - 0.25 * note.softPedal : 1;
+      this.synth.triggerAttackRelease(freq, durAudio, triggerAudioTime, vel * softScale);
+    }
+  }
+
+  /**
    * Lookahead audio scheduler called from animation frame / interval.
    * Schedules notes directly onto the Web Audio clock 140ms ahead for rock-solid timing.
    */
   pumpLookahead(lookaheadSec = 0.14): void {
-    if (!this.isPlaying || (!this.grandPiano && !this.synth)) {
+    if (!this.isPlaying || (!this.grandPiano && !this.synth && !this.playbackNotesMuted)) {
       return;
     }
     const nowAudio = Tone.getContext().currentTime;
@@ -1039,28 +1093,30 @@ export class PianoAudioEngine {
     while (this.scheduledNextIndex < this.activeNotes.length) {
       const note = this.activeNotes[this.scheduledNextIndex]!;
       if (note.time > horizonSong) break;
-      const deltaSong = Math.max(0, note.time - songNow);
-      const triggerAudioTime = nowAudio + deltaSong / this.playbackRate;
-      const effectiveDuration = note.audioDuration ?? note.duration;
-      const durAudio = Math.max(0.04, effectiveDuration / this.playbackRate);
-      if (this.grandPiano) {
-        const vel =
-          note.expressionGain !== undefined
-            ? Math.min(1, Math.max(0.015, note.velocity * note.expressionGain))
-            : note.velocity;
-        this.grandPiano.triggerAttackRelease(note.midi, durAudio, triggerAudioTime, vel, {
-          softPedal: note.softPedal,
-          releaseScale: note.pedalReleaseScale,
-          panOffset: note.panOffset,
-        });
-      } else if (this.synth) {
-        const freq = midiNumberToFrequency(note.midi);
-        const vel =
-          note.expressionGain !== undefined
-            ? Math.min(1, Math.max(0.015, note.velocity * note.expressionGain))
-            : note.velocity;
-        const softScale = note.softPedal ? 1 - 0.25 * note.softPedal : 1;
-        this.synth.triggerAttackRelease(freq, durAudio, triggerAudioTime, vel * softScale);
+      if (!this.playbackNotesMuted) {
+        const deltaSong = Math.max(0, note.time - songNow);
+        const triggerAudioTime = nowAudio + deltaSong / this.playbackRate;
+        const effectiveDuration = note.audioDuration ?? note.duration;
+        const durAudio = Math.max(0.04, effectiveDuration / this.playbackRate);
+        if (this.grandPiano) {
+          const vel =
+            note.expressionGain !== undefined
+              ? Math.min(1, Math.max(0.015, note.velocity * note.expressionGain))
+              : note.velocity;
+          this.grandPiano.triggerAttackRelease(note.midi, durAudio, triggerAudioTime, vel, {
+            softPedal: note.softPedal,
+            releaseScale: note.pedalReleaseScale,
+            panOffset: note.panOffset,
+          });
+        } else if (this.synth) {
+          const freq = midiNumberToFrequency(note.midi);
+          const vel =
+            note.expressionGain !== undefined
+              ? Math.min(1, Math.max(0.015, note.velocity * note.expressionGain))
+              : note.velocity;
+          const softScale = note.softPedal ? 1 - 0.25 * note.softPedal : 1;
+          this.synth.triggerAttackRelease(freq, durAudio, triggerAudioTime, vel * softScale);
+        }
       }
       this.lastScheduledSongTime = note.time;
       this.scheduledNextIndex += 1;

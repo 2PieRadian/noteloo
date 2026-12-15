@@ -311,7 +311,7 @@ export function DashboardPage(): React.JSX.Element {
         }`}
       >
         <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/15 text-[#22D3EE]">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#292933] bg-[#292933]/40 text-[#22D3EE]">
             <Upload className="h-4 w-4" />
           </div>
           <div>
