@@ -45,6 +45,7 @@ import {
   SalamanderGrandInstrument,
   computeSalamanderVelocityGain,
   getSalamanderSampleStatus,
+  hasAnyDecodedSalamanderNoteSamples,
   prepareSalamanderSamples,
   prepareSalamanderSamplesForNotes,
   preloadSalamanderSamples,
@@ -197,6 +198,83 @@ function resolveReverbWet(preset: AudioEngineConfig['preset'], reverbWet: number
   return reverbWet;
 }
 
+interface RoomReverbBus {
+  input: Tone.Gain;
+  dryGain: GainNode;
+  wetGain: GainNode;
+  convolver: ConvolverNode;
+  setWet(wet: number): void;
+  dispose(): void;
+}
+
+function createRoomReverbConvolver(
+  decaySec: number,
+  preDelaySec: number,
+): ConvolverNode {
+  const ctx = Tone.getContext();
+  const sampleRate = ctx.sampleRate || 48000;
+  const ir = getCachedRoomReverbIr(sampleRate, decaySec, preDelaySec);
+  const irBuf = ctx.createBuffer(2, ir.left.length, sampleRate);
+  irBuf.getChannelData(0).set(ir.left);
+  irBuf.getChannelData(1).set(ir.right);
+
+  const convolver = ctx.createConvolver();
+  convolver.normalize = true;
+  convolver.buffer = irBuf;
+  return convolver;
+}
+
+/**
+ * Synchronous dry/wet room-reverb bus backed by `getCachedRoomReverbIr`.
+ * Avoids `Tone.Reverb`'s async internal `OfflineAudioContext` IR generation
+ * that otherwise blocks the first Play click.
+ */
+function createRoomReverbBus(
+  masterGain: Tone.Gain,
+  decaySec: number,
+  preDelaySec: number,
+  initialWet: number,
+): RoomReverbBus {
+  const ctx = Tone.getContext();
+  const input = new Tone.Gain(1);
+  const dryGain = ctx.createGain();
+  const wetGain = ctx.createGain();
+  const convolver = createRoomReverbConvolver(decaySec, preDelaySec);
+
+  const clampedWet = Math.min(1, Math.max(0, initialWet));
+  dryGain.gain.value = 1 - clampedWet;
+  wetGain.gain.value = clampedWet;
+
+  Tone.connect(input, dryGain);
+  Tone.connect(dryGain, masterGain);
+
+  Tone.connect(input, wetGain);
+  wetGain.connect(convolver);
+  Tone.connect(convolver, masterGain);
+
+  return {
+    input,
+    dryGain,
+    wetGain,
+    convolver,
+    setWet(wet: number) {
+      const w = Math.min(1, Math.max(0, wet));
+      dryGain.gain.value = 1 - w;
+      wetGain.gain.value = w;
+    },
+    dispose() {
+      try {
+        dryGain.disconnect();
+        wetGain.disconnect();
+        convolver.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      input.dispose();
+    },
+  };
+}
+
 interface SalamanderMasterBus {
   input: Tone.Gain;
   lowShelf: BiquadFilterNode;
@@ -204,7 +282,7 @@ interface SalamanderMasterBus {
   wetSend: GainNode;
   wetHp: BiquadFilterNode;
   wetLp: BiquadFilterNode;
-  reverb: Tone.Reverb;
+  reverb: ConvolverNode;
   update(config: AudioEngineConfig, overrides?: Partial<SalamanderConfig>): void;
   dispose(): void;
 }
@@ -213,6 +291,7 @@ interface SalamanderMasterBus {
  * Transparent parallel dry + warm-damped room-ambience bus for Salamander.
  * Avoids Tone.EQ3's MultibandSplit crossover phase-cancellation notches (-17.2 dB @ 400Hz & 2.5kHz)
  * and keeps the dry 48kHz 24-bit piano signal bit-transparent when eqLow=0 & eqHigh=0.
+ * Uses the synchronous cached room IR ConvolverNode so initialization has zero async stall.
  */
 function createSalamanderMasterBus(
   masterGain: Tone.Gain,
@@ -252,16 +331,13 @@ function createSalamanderMasterBus(
   wetLp.frequency.value = resolved.bypassRoomDamping ? 22000 : 4200;
   wetLp.Q.value = 0.65;
 
-  const reverb = new Tone.Reverb({
-    decay: resolved.roomDecaySec,
-    preDelay: resolved.roomPreDelaySec,
-    wet: 1.0,
-  }).connect(masterGain);
+  const reverb = createRoomReverbConvolver(resolved.roomDecaySec, resolved.roomPreDelaySec);
+  Tone.connect(reverb, masterGain);
 
   Tone.connect(input, wetSend);
   wetSend.connect(wetHp);
   wetHp.connect(wetLp);
-  Tone.connect(wetLp, reverb);
+  wetLp.connect(reverb);
 
   return {
     input,
@@ -289,10 +365,10 @@ function createSalamanderMasterBus(
         wetSend.disconnect();
         wetHp.disconnect();
         wetLp.disconnect();
+        reverb.disconnect();
       } catch {
         // Ignore disconnect errors
       }
-      reverb.dispose();
       input.dispose();
     },
   };
@@ -337,8 +413,9 @@ export class PianoAudioEngine {
     | null = null;
   private synth: Tone.PolySynth | null = null;
   private eq: Tone.EQ3 | null = null;
-  private reverb: Tone.Reverb | null = null;
+  private reverb: RoomReverbBus | null = null;
   private salamanderBus: SalamanderMasterBus | null = null;
+  private lastPrefetchedSalamanderNotes: AudioPlayableNote[] | null = null;
   private gain: Tone.Gain | null = null;
   private masterSafeComp: Tone.Compressor | null = null;
   private masterSoftCeiling: Tone.WaveShaper | null = null;
@@ -410,9 +487,17 @@ export class PianoAudioEngine {
     }
 
     this.startPromise = (async () => {
+      const hasWarmSalamander =
+        config.preset === 'salamander' && hasAnyDecodedSalamanderNoteSamples();
+      // Start audio context immediately inside the user gesture.
+      // For Salamander: if starter WAV samples are already decoded, do NOT block Play
+      // waiting for song-specific velocity layers / release resonance WAVs—progressive
+      // substitution plays cached anchors immediately while exact layers load in the background.
       const samplePrep =
-        config.preset === 'salamander' && this.activeNotes.length > 0
-          ? prepareSalamanderSamplesForNotes(this.activeNotes)
+        config.preset === 'salamander'
+          ? hasWarmSalamander
+            ? Promise.resolve(true)
+            : prepareSalamanderSamples()
           : prepareSamplesForPreset(config.preset);
       await Tone.start();
       await samplePrep;
@@ -448,26 +533,23 @@ export class PianoAudioEngine {
 
       this.syncMasterOutputRouting(config.preset);
 
-      this.reverb = new Tone.Reverb({
-        decay:
-          config.preset === 'reference-grand'
-            ? DEFAULT_REFERENCE_GRAND_CONFIG.roomDecaySec
-            : 1.15,
-        preDelay:
-          config.preset === 'reference-grand'
-            ? DEFAULT_REFERENCE_GRAND_CONFIG.roomPreDelaySec
-            : 0.012,
-        wet: resolveReverbWet(config.preset, config.reverbWet),
-      }).connect(this.gain);
-      await this.reverb.ready;
+      this.reverb = createRoomReverbBus(
+        this.gain,
+        config.preset === 'reference-grand'
+          ? DEFAULT_REFERENCE_GRAND_CONFIG.roomDecaySec
+          : 1.15,
+        config.preset === 'reference-grand'
+          ? DEFAULT_REFERENCE_GRAND_CONFIG.roomPreDelaySec
+          : 0.012,
+        resolveReverbWet(config.preset, config.reverbWet),
+      );
       this.eq = new Tone.EQ3({
         low: config.eqLow,
         mid: 0,
         high: config.eqHigh,
-      }).connect(this.reverb);
+      }).connect(this.reverb.input);
 
       this.salamanderBus = createSalamanderMasterBus(this.gain, config, this.salamanderOverrides);
-      await this.salamanderBus.reverb.ready;
 
       this.noteReleaseSec = config.noteRelease ?? 0.38;
       this.configSustainLatch = config.sustainMode === 'always' && (config.sustainAmount ?? 0.65) > 0;
@@ -475,6 +557,9 @@ export class PianoAudioEngine {
       this.mountInstrument(config.preset);
       this.playbackRate = config.playbackRate;
       this.initialized = true;
+      if (config.preset === 'salamander' && this.activeNotes.length > 0) {
+        this.prefetchSalamanderNotesIfNeeded(this.activeNotes);
+      }
       if (this.metronomeEnabled) {
         this.warmMetronomeAssets();
       }
@@ -575,13 +660,43 @@ export class PianoAudioEngine {
     return null;
   }
 
+  private prefetchSalamanderNotesIfNeeded(notes: AudioPlayableNote[]): void {
+    const activePreset = this.lastAppliedConfig?.preset ?? this.currentPreset;
+    if (activePreset !== 'salamander' || notes.length === 0) return;
+    if (this.lastPrefetchedSalamanderNotes === notes) return;
+    this.lastPrefetchedSalamanderNotes = notes;
+    void prepareSalamanderSamplesForNotes(notes);
+  }
+
   private async upgradeGrandSamplesIfNeeded(): Promise<void> {
     const targetPreset = this.currentPreset;
     if (!isGrandPreset(targetPreset)) return;
-    const loaded =
-      targetPreset === 'salamander' && this.activeNotes.length > 0
-        ? await prepareSalamanderSamplesForNotes(this.activeNotes)
-        : await prepareSamplesForPreset(targetPreset);
+    if (targetPreset === 'salamander') {
+      // Never block playback waiting for song-specific Salamander velocity/resonance WAVs
+      // when sample playback is already active; stream missing layers in the background.
+      if (this.grandPianoUsesSamples()) {
+        this.prefetchSalamanderNotesIfNeeded(this.activeNotes);
+        return;
+      }
+      const loaded = hasAnyDecodedSalamanderNoteSamples()
+        ? true
+        : await prepareSalamanderSamples();
+      this.prefetchSalamanderNotesIfNeeded(this.activeNotes);
+      if (
+        loaded &&
+        this.initialized &&
+        this.currentPreset === targetPreset &&
+        this.eq &&
+        this.grandPiano &&
+        !this.isPlaying &&
+        !this.grandPianoUsesSamples()
+      ) {
+        this.disposeActiveInstrument();
+        this.mountInstrument(targetPreset);
+      }
+      return;
+    }
+    const loaded = await prepareSamplesForPreset(targetPreset);
     if (
       loaded &&
       this.initialized &&
@@ -682,7 +797,7 @@ export class PianoAudioEngine {
       this.salamanderBus.update(config, this.salamanderOverrides);
     }
     if (this.reverb) {
-      this.reverb.wet.value = resolveReverbWet(config.preset, config.reverbWet);
+      this.reverb.setWet(resolveReverbWet(config.preset, config.reverbWet));
     }
     if (this.eq) {
       this.eq.low.value = config.eqLow;
@@ -694,6 +809,7 @@ export class PianoAudioEngine {
     }
     this.syncEffectiveSustain();
     if (config.preset !== this.currentPreset && this.eq) {
+      this.lastPrefetchedSalamanderNotes = null;
       this.disposeActiveInstrument();
       this.mountInstrument(config.preset);
       if (isGrandPreset(config.preset)) {
@@ -704,9 +820,7 @@ export class PianoAudioEngine {
 
   setActiveNotes(notes: AudioPlayableNote[]): void {
     this.activeNotes = notes;
-    if (this.currentPreset === 'salamander' && notes.length > 0) {
-      void prepareSalamanderSamplesForNotes(notes);
-    }
+    this.prefetchSalamanderNotesIfNeeded(notes);
     if (this.isPlaying) {
       const resumeFrom = Math.max(this.getCurrentSongTime(), this.lastScheduledSongTime + 1e-4);
       this.scheduledNextIndex = this.findStartIndex(notes, resumeFrom);
@@ -974,9 +1088,7 @@ export class PianoAudioEngine {
 
   startPlayback(notes: AudioPlayableNote[], startSongTime: number, playbackRate: number): void {
     this.activeNotes = notes;
-    if (this.currentPreset === 'salamander' && notes.length > 0) {
-      void prepareSalamanderSamplesForNotes(notes);
-    }
+    this.prefetchSalamanderNotesIfNeeded(notes);
     this.playbackRate = playbackRate;
     this.anchorSongTime = startSongTime;
     this.anchorAudioTime = Tone.getContext().currentTime;
@@ -1208,6 +1320,7 @@ export class PianoAudioEngine {
     this.masterRoutingMode = 'direct';
     this.initialized = false;
     this.startPromise = null;
+    this.lastPrefetchedSalamanderNotes = null;
   }
 
   private findTimeStartIndex(items: ReadonlyArray<{ time: number }>, songTime: number): number {

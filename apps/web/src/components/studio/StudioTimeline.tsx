@@ -431,7 +431,6 @@ export function StudioTimeline({
 
   const handleTogglePlay = async () => {
     if (isPlaying) {
-      await audioEngine.ensureStarted(project.scene.audio);
       const paused = audioEngine.pausePlayback();
       setPlayheadSec(paused);
       setPlaying(false);
@@ -440,7 +439,6 @@ export function StudioTimeline({
         sustainMode: project.scene.audio.sustainMode,
         sustainAmount: project.scene.audio.sustainAmount,
       });
-      audioEngine.setActiveNotes(idx.audioNotes);
       await audioEngine.ensureStarted(project.scene.audio);
       let startAt = currentTimeRef.current >= duration ? 0 : currentTimeRef.current;
       if (project.loopEnabled && loopEnd > loopStart) {

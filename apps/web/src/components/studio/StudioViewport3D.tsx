@@ -100,10 +100,10 @@ export function StudioViewport3D({
   midiIndexRef.current = midiIndex;
 
   useEffect(() => {
-    if (midiIndex && isPlaying) {
+    if (midiIndex && (isPlaying || project?.scene.audio.preset === 'salamander')) {
       audioEngine.setActiveNotes(midiIndex.audioNotes);
     }
-  }, [audioEngine, midiIndex, isPlaying]);
+  }, [audioEngine, midiIndex, isPlaying, project?.scene.audio.preset]);
 
   useEffect(() => {
     audioEngine.setMetronomeBeats(metronomeBeats);
