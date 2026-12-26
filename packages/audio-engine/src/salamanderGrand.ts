@@ -21,6 +21,16 @@ import {
 } from './salamanderSfz.js';
 
 export const DEFAULT_SALAMANDER_BASE_PATH = '/samples/salamander';
+let defaultSalamanderBasePath = DEFAULT_SALAMANDER_BASE_PATH;
+
+export function getDefaultSalamanderBasePath(): string {
+  return defaultSalamanderBasePath;
+}
+
+export function setDefaultSalamanderBasePath(basePath: string | undefined | null): void {
+  const trimmed = basePath?.trim().replace(/\/+$/, '');
+  defaultSalamanderBasePath = trimmed || DEFAULT_SALAMANDER_BASE_PATH;
+}
 const MAX_DECODED_BYTES = 1536 * 1024 * 1024;
 const EXPORT_FETCH_CONCURRENCY = 8;
 const PRELOAD_FETCH_CONCURRENCY = 4;
@@ -270,7 +280,7 @@ export function decodeSalamanderWavPcm(arrayBuffer: ArrayBuffer): SalamanderDeco
 }
 
 export async function ensureSalamanderSfzBank(
-  basePath = DEFAULT_SALAMANDER_BASE_PATH,
+  basePath = getDefaultSalamanderBasePath(),
 ): Promise<SalamanderSfzBank> {
   const existing = sfzBankByBasePath.get(basePath);
   if (existing) return existing;
@@ -313,7 +323,7 @@ export async function ensureSalamanderSfzBank(
 }
 
 export function getLoadedSalamanderSfzBank(
-  basePath = DEFAULT_SALAMANDER_BASE_PATH,
+  basePath = getDefaultSalamanderBasePath(),
 ): SalamanderSfzBank {
   let bank = sfzBankByBasePath.get(basePath);
   if (!bank) {
@@ -683,7 +693,7 @@ async function fetchAndDecodeBatch(
  * 3. Chromatic hammer release samples (rel1..rel88)
  */
 export async function prepareSalamanderSamples(
-  basePath = DEFAULT_SALAMANDER_BASE_PATH,
+  basePath = getDefaultSalamanderBasePath(),
 ): Promise<boolean> {
   if (typeof fetch !== 'function' || typeof window === 'undefined') {
     lastSampleStatus = 'unavailable-fallback';
@@ -770,7 +780,7 @@ function pickBalancedLayerSample(
  */
 export async function prepareSalamanderSamplesForNotes(
   notes: ReadonlyArray<AudioPlayableNote>,
-  basePath = DEFAULT_SALAMANDER_BASE_PATH,
+  basePath = getDefaultSalamanderBasePath(),
   options?: SalamanderPrepareOptions,
 ): Promise<boolean> {
   if (options?.signal?.aborted) {
@@ -891,7 +901,7 @@ export async function prepareSalamanderSamplesForNotes(
   return false;
 }
 
-export function preloadSalamanderSamples(basePath = DEFAULT_SALAMANDER_BASE_PATH): void {
+export function preloadSalamanderSamples(basePath = getDefaultSalamanderBasePath()): void {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return;
   void prepareSalamanderSamples(basePath);
 }
@@ -992,7 +1002,7 @@ export class SalamanderGrandInstrument {
   ) {
     this.config = resolveSalamanderConfig(options?.configOverrides);
     this.maxPolyphony = Math.max(32, Math.min(256, options?.maxPolyphony ?? 96));
-    this.basePath = options?.basePath ?? DEFAULT_SALAMANDER_BASE_PATH;
+    this.basePath = options?.basePath ?? getDefaultSalamanderBasePath();
     this.sfzBank = getLoadedSalamanderSfzBank(this.basePath);
 
     const ctx = Tone.getContext();

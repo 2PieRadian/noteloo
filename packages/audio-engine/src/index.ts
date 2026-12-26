@@ -44,11 +44,13 @@ import {
   DEFAULT_SALAMANDER_BASE_PATH,
   SalamanderGrandInstrument,
   computeSalamanderVelocityGain,
+  getDefaultSalamanderBasePath,
   getSalamanderSampleStatus,
   hasAnyDecodedSalamanderNoteSamples,
   prepareSalamanderSamples,
   prepareSalamanderSamplesForNotes,
   preloadSalamanderSamples,
+  setDefaultSalamanderBasePath,
   type SalamanderDiagnostics,
   type SampleLoadProgressInfo,
 } from './salamanderGrand.js';
@@ -114,6 +116,7 @@ export {
   decodeSalamanderWavPcm,
   ensureSalamanderSfzBank,
   getCachedSalamanderDecodedPcm,
+  getDefaultSalamanderBasePath,
   getLoadedSalamanderSfzBank,
   getSalamanderSampleStatus,
   hasAnyDecodedSalamanderNoteSamples,
@@ -121,6 +124,7 @@ export {
   prepareSalamanderSamplesForNotes,
   preloadSalamanderSamples,
   putCachedSalamanderDecodedPcm,
+  setDefaultSalamanderBasePath,
   type SalamanderDecodedPcm,
   type SalamanderDiagnostics,
   type SalamanderPrepareOptions,
@@ -1521,7 +1525,7 @@ export async function renderMidiMasterAudio(
     if (config.preset === 'salamander') {
       usedStudioSamples = await prepareSalamanderSamplesForNotes(
         audibleNotes,
-        options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH,
+        options?.sampleBasePath ?? getDefaultSalamanderBasePath(),
         {
           includePedalSamples: false,
           signal: options?.signal,

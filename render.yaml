@@ -1,0 +1,43 @@
+services:
+  # Backend API (Fastify + Node 22 via Docker) — 1 Free Web Service (750 hrs/mo = 24/7 with external health ping)
+  - type: web
+    name: noteloo-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./infrastructure/deployment/Dockerfile.api
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_ORIGIN
+        sync: false
+      - key: CLERK_SECRET_KEY
+        sync: false
+      - key: CLERK_PUBLISHABLE_KEY
+        sync: false
+
+  # Frontend SPA (Vite + React 19) — Free Static Site (0 instance hours)
+  - type: web
+    name: noteloo-web
+    runtime: static
+    buildCommand: corepack enable && pnpm install --filter @noteloo/web... && pnpm --filter @noteloo/web... build
+    staticPublishPath: apps/web/dist
+    envVars:
+      - key: NODE_VERSION
+        value: 22.14.0
+      - key: VITE_SALAMANDER_BASE_URL
+        value: https://huggingface.co/datasets/Sksjsi/noteloo-salamander/resolve/main
+      - key: VITE_CLERK_PUBLISHABLE_KEY
+        sync: false
+    routes:
+      - type: rewrite
+        source: /api/*
+        destination: https://noteloo-api.onrender.com/api/*
+      - type: rewrite
+        source: /*
+        destination: /index.html

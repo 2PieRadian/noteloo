@@ -9,3 +9,5 @@ playwright-report/
 test-results/
 coverage/
 .noteloo-local-db.json
+# Large 1.87 GB Salamander WAV samples are hosted on Hugging Face CDN in production
+apps/web/public/samples/salamander/

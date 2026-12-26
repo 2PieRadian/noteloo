@@ -25,7 +25,7 @@ import {
   type SalamanderConfig,
 } from './salamanderConfig.js';
 import {
-  DEFAULT_SALAMANDER_BASE_PATH,
+  getDefaultSalamanderBasePath,
   computeSalamanderVelocityGain,
   getCachedSalamanderDecodedPcm,
   getLoadedSalamanderSfzBank,
@@ -486,7 +486,7 @@ export async function renderSalamanderOfflineDirect(
 
   const mixStart = nowMs();
   const cfg = resolveSalamanderConfig(options?.salamanderOverrides);
-  const basePath = options?.sampleBasePath ?? DEFAULT_SALAMANDER_BASE_PATH;
+  const basePath = options?.sampleBasePath ?? getDefaultSalamanderBasePath();
   const bank = getLoadedSalamanderSfzBank(basePath);
   const maxPolyphony = Math.max(32, Math.min(256, options?.maxPolyphony ?? 192));
   const noteReleaseSec = clamp(config.noteRelease ?? 0.38, 0.05, 3.0);
