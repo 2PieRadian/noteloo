@@ -45,13 +45,16 @@ import {
   SalamanderGrandInstrument,
   computeSalamanderVelocityGain,
   getDefaultSalamanderBasePath,
+  getSalamanderLoadState,
   getSalamanderSampleStatus,
   hasAnyDecodedSalamanderNoteSamples,
   prepareSalamanderSamples,
   prepareSalamanderSamplesForNotes,
   preloadSalamanderSamples,
   setDefaultSalamanderBasePath,
+  subscribeSalamanderLoadState,
   type SalamanderDiagnostics,
+  type SalamanderLoadState,
   type SampleLoadProgressInfo,
 } from './salamanderGrand.js';
 import {
@@ -118,6 +121,7 @@ export {
   getCachedSalamanderDecodedPcm,
   getDefaultSalamanderBasePath,
   getLoadedSalamanderSfzBank,
+  getSalamanderLoadState,
   getSalamanderSampleStatus,
   hasAnyDecodedSalamanderNoteSamples,
   prepareSalamanderSamples,
@@ -125,8 +129,10 @@ export {
   preloadSalamanderSamples,
   putCachedSalamanderDecodedPcm,
   setDefaultSalamanderBasePath,
+  subscribeSalamanderLoadState,
   type SalamanderDecodedPcm,
   type SalamanderDiagnostics,
+  type SalamanderLoadState,
   type SalamanderPrepareOptions,
   type SampleLoadProgressInfo,
 } from './salamanderGrand.js';
@@ -405,6 +411,19 @@ function createSynthForPreset(
   }
 }
 
+const liveAudioEngines = new Set<PianoAudioEngine>();
+
+/**
+ * Immediately pauses and silences every active PianoAudioEngine instance across the app
+ * (e.g. when navigating away from Studio/Practice/Converter or switching projects).
+ */
+export function stopAllAudioEngines(): void {
+  for (const engine of Array.from(liveAudioEngines)) {
+    engine.pausePlayback();
+    engine.releaseAll();
+  }
+}
+
 /**
  * Audio-clock-synchronized Tone.js engine for real-time MIDI playback & live keyboard input.
  */
@@ -432,7 +451,8 @@ export class PianoAudioEngine {
   private salamanderOverrides: Partial<SalamanderConfig> | undefined = undefined;
   private lastAppliedConfig: AudioEngineConfig | null = null;
   private initialized = false;
-  private startPromise: Promise<void> | null = null;
+  private lifecycleEpoch = 0;
+  private startPromise: Promise<boolean> | null = null;
 
   // Audio-clock transport tracking
   private isPlaying = false;
@@ -472,40 +492,51 @@ export class PianoAudioEngine {
   private metronomeDownbeatVariant = 0;
   private metronomeRegularVariant = 0;
 
-  async ensureStarted(config: AudioEngineConfig): Promise<void> {
+  constructor() {
+    liveAudioEngines.add(this);
+  }
+
+  async ensureStarted(config: AudioEngineConfig): Promise<boolean> {
     this.lastAppliedConfig = config;
+    liveAudioEngines.add(this);
+
     if (this.initialized) {
       this.applyConfig(config);
       if (isGrandPreset(config.preset)) {
-        await this.upgradeGrandSamplesIfNeeded();
+        void this.upgradeGrandSamplesIfNeeded();
       }
-      return;
+      return true;
     }
     if (this.startPromise) {
-      await this.startPromise;
+      const ok = await this.startPromise;
+      if (!ok || !this.initialized) return false;
       this.applyConfig(config);
       if (isGrandPreset(config.preset)) {
-        await this.upgradeGrandSamplesIfNeeded();
+        void this.upgradeGrandSamplesIfNeeded();
       }
-      return;
+      return true;
     }
 
-    this.startPromise = (async () => {
-      const hasWarmSalamander =
-        config.preset === 'salamander' && hasAnyDecodedSalamanderNoteSamples();
-      // Start audio context immediately inside the user gesture.
-      // For Salamander: if starter WAV samples are already decoded, do NOT block Play
-      // waiting for song-specific velocity layers / release resonance WAVs—progressive
-      // substitution plays cached anchors immediately while exact layers load in the background.
-      const samplePrep =
-        config.preset === 'salamander'
-          ? hasWarmSalamander
-            ? Promise.resolve(true)
-            : prepareSalamanderSamples()
-          : prepareSamplesForPreset(config.preset);
+    const epoch = this.lifecycleEpoch;
+    this.startPromise = (async (): Promise<boolean> => {
+      // Kick off sample download immediately in the background WITHOUT blocking Play.
+      // SalamanderGrandInstrument plays built-in instant piano immediately and upgrades
+      // live to real 48 kHz Salamander WAVs as each key arrives.
+      if (config.preset === 'salamander') {
+        void prepareSalamanderSamples();
+      } else if (isGrandPreset(config.preset)) {
+        void prepareSamplesForPreset(config.preset).then(() => {
+          if (this.lifecycleEpoch === epoch && this.initialized) {
+            void this.upgradeGrandSamplesIfNeeded();
+          }
+        });
+      }
+
       await Tone.start();
-      await samplePrep;
-      if (this.initialized) return;
+      // If dispose() was called while Tone.start() was awaiting, abort cleanly
+      // so no zombie Tone nodes or instruments are created after unmount.
+      if (this.lifecycleEpoch !== epoch) return false;
+      if (this.initialized) return true;
 
       this.gain = new Tone.Gain(config.masterVolume);
       this.masterSoftCeiling = new Tone.WaveShaper(createSoftCeilingCurve(0.64, 0.94, 4097));
@@ -567,10 +598,11 @@ export class PianoAudioEngine {
       if (this.metronomeEnabled) {
         this.warmMetronomeAssets();
       }
+      return true;
     })();
 
     try {
-      await this.startPromise;
+      return await this.startPromise;
     } finally {
       this.startPromise = null;
     }
@@ -673,6 +705,7 @@ export class PianoAudioEngine {
   }
 
   private async upgradeGrandSamplesIfNeeded(): Promise<void> {
+    const epoch = this.lifecycleEpoch;
     const targetPreset = this.currentPreset;
     if (!isGrandPreset(targetPreset)) return;
     if (targetPreset === 'salamander') {
@@ -685,10 +718,10 @@ export class PianoAudioEngine {
       const loaded = hasAnyDecodedSalamanderNoteSamples()
         ? true
         : await prepareSalamanderSamples();
+      if (this.lifecycleEpoch !== epoch || !this.initialized) return;
       this.prefetchSalamanderNotesIfNeeded(this.activeNotes);
       if (
         loaded &&
-        this.initialized &&
         this.currentPreset === targetPreset &&
         this.eq &&
         this.grandPiano &&
@@ -703,6 +736,7 @@ export class PianoAudioEngine {
     const loaded = await prepareSamplesForPreset(targetPreset);
     if (
       loaded &&
+      this.lifecycleEpoch === epoch &&
       this.initialized &&
       this.currentPreset === targetPreset &&
       this.eq &&
@@ -1091,6 +1125,14 @@ export class PianoAudioEngine {
   }
 
   startPlayback(notes: AudioPlayableNote[], startSongTime: number, playbackRate: number): void {
+    if (!this.initialized) return;
+    // Guarantee no two PianoAudioEngine instances can ever play songs simultaneously
+    for (const other of Array.from(liveAudioEngines)) {
+      if (other !== this && other.isPlaying) {
+        other.pausePlayback();
+      }
+    }
+    liveAudioEngines.add(this);
     this.activeNotes = notes;
     this.prefetchSalamanderNotesIfNeeded(notes);
     this.playbackRate = playbackRate;
@@ -1300,7 +1342,9 @@ export class PianoAudioEngine {
   }
 
   dispose(): void {
+    this.lifecycleEpoch += 1;
     this.isPlaying = false;
+    liveAudioEngines.delete(this);
     this.stopBackgroundScheduler();
     this.playbackTickHandler = null;
     this.disposeActiveInstrument();

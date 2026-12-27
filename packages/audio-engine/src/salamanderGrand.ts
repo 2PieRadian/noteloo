@@ -46,6 +46,14 @@ export interface SampleLoadProgressInfo {
   currentSample?: string;
 }
 
+export interface SalamanderLoadState {
+  status: 'idle' | 'downloading' | 'ready' | 'error';
+  completed: number;
+  total: number;
+  bytesLoaded: number;
+  error: string | null;
+}
+
 export interface SalamanderPrepareOptions {
   includePedalSamples?: boolean;
   quantizeVelocityThreshold?: number;
@@ -119,6 +127,47 @@ const decodedCache: SampleCacheStore = {
 let starterPreparePromise: Promise<boolean> | null = null;
 let lastSampleStatus: ReferenceGrandSampleStatus = 'unloaded';
 let lastSampleFailureReason: string | null = null;
+let salamanderLoadState: SalamanderLoadState = {
+  status: 'idle',
+  completed: 0,
+  total: 0,
+  bytesLoaded: 0,
+  error: null,
+};
+const salamanderLoadListeners = new Set<(state: SalamanderLoadState) => void>();
+
+function setSalamanderLoadState(next: SalamanderLoadState): void {
+  if (
+    salamanderLoadState.status === next.status &&
+    salamanderLoadState.completed === next.completed &&
+    salamanderLoadState.total === next.total &&
+    salamanderLoadState.bytesLoaded === next.bytesLoaded &&
+    salamanderLoadState.error === next.error
+  ) {
+    return;
+  }
+  salamanderLoadState = next;
+  for (const listener of salamanderLoadListeners) {
+    try {
+      listener(salamanderLoadState);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+export function getSalamanderLoadState(): SalamanderLoadState {
+  return salamanderLoadState;
+}
+
+export function subscribeSalamanderLoadState(
+  listener: (state: SalamanderLoadState) => void,
+): () => void {
+  salamanderLoadListeners.add(listener);
+  return () => {
+    salamanderLoadListeners.delete(listener);
+  };
+}
 
 export function getCachedSalamanderDecodedPcm(sample: string): SalamanderDecodedPcm | undefined {
   return getCachedDecodedPcm(sample);
@@ -698,49 +747,126 @@ export async function prepareSalamanderSamples(
   if (typeof fetch !== 'function' || typeof window === 'undefined') {
     lastSampleStatus = 'unavailable-fallback';
     lastSampleFailureReason = 'Browser fetch/window API unavailable in current runtime';
+    setSalamanderLoadState({
+      status: 'error',
+      completed: 0,
+      total: 0,
+      bytesLoaded: 0,
+      error: lastSampleFailureReason,
+    });
     return false;
-  }
-
-  const bank = await ensureSalamanderSfzBank(basePath);
-
-  const noteStarterSamples: string[] = [];
-  for (const regions of bank.notesByAnchor.values()) {
-    const starter =
-      regions.find((r) => r.velocityLayer === SALAMANDER_STARTER_LAYER) ?? regions[0];
-    if (starter) noteStarterSamples.push(starter.sample);
-  }
-  const auxSamples: string[] = [];
-  for (const p of bank.pedalRegions) {
-    auxSamples.push(p.sample);
-  }
-  for (const rel of bank.releaseRegions) {
-    if (rel.kind === 'hammer-noise') {
-      auxSamples.push(rel.sample);
-    }
-  }
-
-  const allStarter = [...noteStarterSamples, ...auxSamples];
-  if (allStarter.every((s) => Boolean(getCachedDecodedPcm(s)))) {
-    lastSampleStatus = 'ready';
-    lastSampleFailureReason = null;
-    return true;
   }
 
   if (starterPreparePromise) return starterPreparePromise;
 
+  const prevState = salamanderLoadState;
+  if (prevState.status !== 'ready') {
+    setSalamanderLoadState({
+      status: 'downloading',
+      completed: prevState.completed,
+      total: prevState.total || 30,
+      bytesLoaded: prevState.bytesLoaded,
+      error: null,
+    });
+  }
+
   starterPreparePromise = (async () => {
-    const loadedNotes = await fetchAndDecodeBatch(noteStarterSamples, basePath, {
-      concurrency: PRELOAD_FETCH_CONCURRENCY,
-    });
-    const loadedAux = await fetchAndDecodeBatch(auxSamples, basePath, {
-      concurrency: PRELOAD_FETCH_CONCURRENCY,
-    });
-    if (loadedNotes.succeeded + loadedAux.succeeded > 0 || hasAnyDecodedNoteSamples()) {
+    const bank = await ensureSalamanderSfzBank(basePath);
+
+    // Prioritize middle octaves first (closest to Middle C = MIDI 60) so real
+    // Salamander audio kicks in for the most-played keys within 1-2 seconds.
+    const anchorEntries = Array.from(bank.notesByAnchor.entries()).sort(
+      ([midiA], [midiB]) => Math.abs(midiA - 60) - Math.abs(midiB - 60),
+    );
+    const noteStarterSamples: string[] = [];
+    for (const [, regions] of anchorEntries) {
+      const starter =
+        regions.find((r) => r.velocityLayer === SALAMANDER_STARTER_LAYER) ?? regions[0];
+      if (starter) noteStarterSamples.push(starter.sample);
+    }
+    const auxSamples: string[] = [];
+    for (const p of bank.pedalRegions) {
+      auxSamples.push(p.sample);
+    }
+    for (const rel of bank.releaseRegions) {
+      if (rel.kind === 'hammer-noise') {
+        auxSamples.push(rel.sample);
+      }
+    }
+
+    const missingNoteSamples = noteStarterSamples.filter((s) => !getCachedDecodedPcm(s));
+    const alreadyCachedNotes = noteStarterSamples.length - missingNoteSamples.length;
+    const totalNotes = noteStarterSamples.length;
+
+    if (missingNoteSamples.length === 0) {
       lastSampleStatus = 'ready';
       lastSampleFailureReason = null;
+      setSalamanderLoadState({
+        status: 'ready',
+        completed: totalNotes,
+        total: totalNotes,
+        bytesLoaded: salamanderLoadState.bytesLoaded,
+        error: null,
+      });
+      const missingAux = auxSamples.filter((s) => !getCachedDecodedPcm(s));
+      if (missingAux.length > 0) {
+        void fetchAndDecodeBatch(missingAux, basePath, {
+          concurrency: PRELOAD_FETCH_CONCURRENCY,
+        });
+      }
       return true;
     }
+
+    setSalamanderLoadState({
+      status: 'downloading',
+      completed: alreadyCachedNotes,
+      total: totalNotes,
+      bytesLoaded: 0,
+      error: null,
+    });
+
+    const loadedNotes = await fetchAndDecodeBatch(missingNoteSamples, basePath, {
+      concurrency: PRELOAD_FETCH_CONCURRENCY,
+      cachedCount: alreadyCachedNotes,
+      onProgress: (completed, _total, info) => {
+        setSalamanderLoadState({
+          status: 'downloading',
+          completed: Math.min(totalNotes, alreadyCachedNotes + completed),
+          total: totalNotes,
+          bytesLoaded: info?.bytesLoaded ?? 0,
+          error: null,
+        });
+      },
+    });
+
+    if (loadedNotes.succeeded > 0 || hasAnyDecodedNoteSamples()) {
+      lastSampleStatus = 'ready';
+      lastSampleFailureReason = null;
+      setSalamanderLoadState({
+        status: 'ready',
+        completed: totalNotes,
+        total: totalNotes,
+        bytesLoaded: loadedNotes.bytesLoaded,
+        error: null,
+      });
+      // Load pedal & hammer-release aux samples silently in the background
+      const missingAux = auxSamples.filter((s) => !getCachedDecodedPcm(s));
+      if (missingAux.length > 0) {
+        void fetchAndDecodeBatch(missingAux, basePath, {
+          concurrency: PRELOAD_FETCH_CONCURRENCY,
+        });
+      }
+      return true;
+    }
+
     lastSampleStatus = 'unavailable-fallback';
+    setSalamanderLoadState({
+      status: 'error',
+      completed: alreadyCachedNotes,
+      total: totalNotes,
+      bytesLoaded: loadedNotes.bytesLoaded,
+      error: lastSampleFailureReason ?? 'Failed to download Salamander piano samples',
+    });
     return false;
   })();
 

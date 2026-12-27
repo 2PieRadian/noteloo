@@ -1,7 +1,9 @@
 import React, { useEffect, useRef } from 'react';
-import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import * as Sentry from '@sentry/react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import { stopAllAudioEngines } from '@noteloo/audio-engine';
+import { useStudioStore } from '@noteloo/editor-core';
 import { NotelooLogo, TooltipProvider } from '@noteloo/ui';
 import { AppShell } from './components/AppShell.js';
 import { useNotelooAuth } from './lib/authProvider.js';
@@ -39,6 +41,21 @@ function AuthQuerySync(): null {
     }
     prevUserIdRef.current = currentId;
   }, [user?.id, qc]);
+
+  return null;
+}
+
+function RouteAudioGuard(): null {
+  const { pathname } = useLocation();
+  const prevPathRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (prevPathRef.current !== null && prevPathRef.current !== pathname) {
+      stopAllAudioEngines();
+      useStudioStore.getState().setPlaying(false);
+    }
+    prevPathRef.current = pathname;
+  }, [pathname]);
 
   return null;
 }
@@ -100,6 +117,7 @@ export function App(): React.JSX.Element {
       <AuthQuerySync />
       <TooltipProvider>
         <BrowserRouter>
+          <RouteAudioGuard />
           <Sentry.ErrorBoundary
             fallback={
               <div className="flex h-screen w-screen items-center justify-center bg-[#09090B] text-sm text-[#A1A1AA]">

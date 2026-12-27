@@ -31,6 +31,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { notifyToast } from '../../lib/toast.js';
+import { PianoLoadingStatus } from '../PianoLoadingStatus.js';
 
 function MetronomeIcon({ className }: { className?: string }): React.JSX.Element {
   return (
@@ -166,8 +167,22 @@ export function StudioTimeline({
   const playheadNeedleRef = useRef<HTMLDivElement>(null);
   const rulerTrackRef = useRef<HTMLDivElement>(null);
   const currentTimeRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const playRequestSeqRef = useRef(0);
   const midiRef = useRef(project?.midi ?? null);
   midiRef.current = project?.midi ?? null;
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      playRequestSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    playRequestSeqRef.current += 1;
+  }, [project?.id]);
 
   const [hoverPreview, setHoverPreview] = useState<{ sec: number; pct: number } | null>(null);
   const [tempoOpen, setTempoOpen] = useState(false);
@@ -431,15 +446,20 @@ export function StudioTimeline({
 
   const handleTogglePlay = async () => {
     if (isPlaying) {
+      playRequestSeqRef.current += 1;
       const paused = audioEngine.pausePlayback();
       setPlayheadSec(paused);
       setPlaying(false);
     } else {
+      const reqId = ++playRequestSeqRef.current;
       const idx = buildMidiIndex(project.midi, {
         sustainMode: project.scene.audio.sustainMode,
         sustainAmount: project.scene.audio.sustainAmount,
       });
-      await audioEngine.ensureStarted(project.scene.audio);
+      const started = await audioEngine.ensureStarted(project.scene.audio);
+      if (!started || !isMountedRef.current || playRequestSeqRef.current !== reqId) {
+        return;
+      }
       let startAt = currentTimeRef.current >= duration ? 0 : currentTimeRef.current;
       if (project.loopEnabled && loopEnd > loopStart) {
         if (startAt < loopStart || startAt >= loopEnd) {
@@ -455,6 +475,7 @@ export function StudioTimeline({
   };
 
   const handleStop = () => {
+    playRequestSeqRef.current += 1;
     audioEngine.pausePlayback();
     syncPlayheadDom(0);
     onSeek(0);
@@ -574,6 +595,8 @@ export function StudioTimeline({
               <span className="text-[#52525B]">/</span>
               <span className="text-[#A1A1AA]">{formatTimecode(duration)}</span>
             </div>
+
+            <PianoLoadingStatus preset={project.scene.audio.preset} />
           </div>
 
           {/* Right: Playback Tempo, Time Signature, Speed & Metronome */}

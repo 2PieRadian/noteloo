@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { PianoAudioEngine } from '@noteloo/audio-engine';
+import { PianoAudioEngine, stopAllAudioEngines } from '@noteloo/audio-engine';
 import { createBlankLocalProject, useStudioStore } from '@noteloo/editor-core';
 import {
   Badge,
@@ -120,11 +120,13 @@ export function StudioPage(): React.JSX.Element {
   const isMountedRef = useRef(true);
   const stopPlaybackForLeave = useCallback(() => {
     audioEngine.pausePlayback();
+    stopAllAudioEngines();
     useStudioStore.getState().setPlaying(false);
   }, [audioEngine]);
 
   useEffect(() => {
     isMountedRef.current = true;
+    useStudioStore.getState().setPlaying(false);
     const onPopState = () => {
       if (!window.location.pathname.startsWith('/studio')) {
         stopPlaybackForLeave();
@@ -155,6 +157,7 @@ export function StudioPage(): React.JSX.Element {
       return;
     }
 
+    stopPlaybackForLeave();
     let cancelled = false;
     async function init() {
       setLoading(true);
@@ -197,7 +200,7 @@ export function StudioPage(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [projectId, loadProject]);
+  }, [projectId, loadProject, stopPlaybackForLeave]);
 
   // Explicit & Autosave handler
   const saveNow = useCallback(async () => {
