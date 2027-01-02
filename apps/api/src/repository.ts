@@ -195,7 +195,7 @@ class LocalFileRepository implements DataRepository {
 
   private persist(): void {
     try {
-      writeFileSync(this.filePath, JSON.stringify(this.snapshot, null, 2), 'utf8');
+      writeFileSync(this.filePath, JSON.stringify(this.snapshot), 'utf8');
     } catch {
       // Ignore write failures in read-only test environments
     }
@@ -553,6 +553,17 @@ class LocalFileRepository implements DataRepository {
 
 class PostgresRepository implements DataRepository {
   readonly mode = 'postgres' as const;
+  private readonly ensuredUserCache = new Map<
+    string,
+    {
+      email: string;
+      displayName: string;
+      avatarUrl: string | null;
+      settings: UserSettings;
+      expiresAt: number;
+    }
+  >();
+  private static readonly ENSURED_USER_TTL_MS = 5 * 60 * 1000;
 
   constructor(
     private readonly db: DrizzleDb,
@@ -565,8 +576,28 @@ class PostgresRepository implements DataRepository {
     displayName: string;
     avatarUrl?: string | null;
   }): Promise<UserSettings> {
-    const existing = await this.db.select().from(users).where(eq(users.id, user.id)).limit(1);
-    if (existing.length === 0) {
+    const now = Date.now();
+    const cached = this.ensuredUserCache.get(user.id);
+    if (
+      cached &&
+      cached.expiresAt > now &&
+      (cached.email === user.email || user.email.endsWith('@noteloo.app')) &&
+      (user.avatarUrl === undefined || cached.avatarUrl === (user.avatarUrl ?? null))
+    ) {
+      return cached.settings;
+    }
+
+    const rows = await this.db
+      .select({
+        user: users,
+        settings: userSettings,
+      })
+      .from(users)
+      .leftJoin(userSettings, eq(userSettings.userId, users.id))
+      .where(eq(users.id, user.id))
+      .limit(1);
+
+    if (rows.length === 0) {
       const defaults = defaultUserSettings(user);
       await this.db.insert(users).values({
         id: user.id,
@@ -588,27 +619,68 @@ class PostgresRepository implements DataRepository {
         autosaveIntervalSec: defaults.autosaveIntervalSec,
         keyboardShortcutsEnabled: defaults.keyboardShortcutsEnabled,
       });
+      this.ensuredUserCache.set(user.id, {
+        email: defaults.email,
+        displayName: defaults.displayName,
+        avatarUrl: defaults.avatarUrl,
+        settings: defaults,
+        expiresAt: now + PostgresRepository.ENSURED_USER_TTL_MS,
+      });
       return defaults;
     }
-    const existingUser = existing[0]!;
+
+    const existingUser = rows[0]!.user;
+    const s = rows[0]!.settings;
+    let email = existingUser.email;
+    let displayName = existingUser.displayName;
+    let avatarUrl = existingUser.avatarUrl;
+
     if (
       (existingUser.email.endsWith('@noteloo.app') && !user.email.endsWith('@noteloo.app')) ||
       (user.avatarUrl !== undefined && existingUser.avatarUrl !== user.avatarUrl)
     ) {
+      if (!user.email.endsWith('@noteloo.app')) email = user.email;
+      if (existingUser.displayName === 'Noteloo Creator') displayName = user.displayName;
+      if (user.avatarUrl !== undefined) avatarUrl = user.avatarUrl;
       await this.db
         .update(users)
         .set({
-          ...(!user.email.endsWith('@noteloo.app') ? { email: user.email } : {}),
-          ...(existingUser.displayName === 'Noteloo Creator'
-            ? { displayName: user.displayName }
-            : {}),
-          ...(user.avatarUrl !== undefined ? { avatarUrl: user.avatarUrl } : {}),
+          email,
+          displayName,
+          avatarUrl,
           updatedAt: new Date(),
         })
         .where(eq(users.id, user.id));
     }
-    const settings = await this.getUserSettings(user.id);
-    return settings ?? defaultUserSettings(user);
+
+    const resolvedSettings: UserSettings = s
+      ? {
+          userId: existingUser.id,
+          displayName,
+          email,
+          avatarUrl,
+          handle: existingUser.handle,
+          theme: s.theme as UserSettings['theme'],
+          defaultQuality: s.defaultQuality as UserSettings['defaultQuality'],
+          defaultAspectRatio: s.defaultAspectRatio as UserSettings['defaultAspectRatio'],
+          defaultResolution: s.defaultResolution as UserSettings['defaultResolution'],
+          defaultFrameRate: s.defaultFrameRate as UserSettings['defaultFrameRate'],
+          preferredMidiInputId: s.preferredMidiInputId,
+          midiLatencyOffsetMs: s.midiLatencyOffsetMs,
+          autosaveEnabled: s.autosaveEnabled,
+          autosaveIntervalSec: s.autosaveIntervalSec,
+          keyboardShortcutsEnabled: s.keyboardShortcutsEnabled,
+        }
+      : defaultUserSettings({ id: user.id, email, displayName, avatarUrl });
+
+    this.ensuredUserCache.set(user.id, {
+      email,
+      displayName,
+      avatarUrl,
+      settings: resolvedSettings,
+      expiresAt: now + PostgresRepository.ENSURED_USER_TTL_MS,
+    });
+    return resolvedSettings;
   }
 
   private mapProjectRow(row: typeof projects.$inferSelect): ProjectDocument {
@@ -1128,6 +1200,17 @@ class PostgresRepository implements DataRepository {
       .where(eq(userSettings.userId, userId));
 
     const updated = await this.getUserSettings(userId);
+    if (updated) {
+      this.ensuredUserCache.set(userId, {
+        email: updated.email,
+        displayName: updated.displayName,
+        avatarUrl: updated.avatarUrl,
+        settings: updated,
+        expiresAt: Date.now() + PostgresRepository.ENSURED_USER_TTL_MS,
+      });
+    } else {
+      this.ensuredUserCache.delete(userId);
+    }
     return updated!;
   }
 

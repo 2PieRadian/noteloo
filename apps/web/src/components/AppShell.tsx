@@ -29,6 +29,7 @@ import {
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
 import { createStudioProjectFromMidiFile, formatMidiImportError } from '../lib/midiImport.js';
+import { upsertProjectSummaryInCache } from '../lib/studioHandoff.js';
 import { notifyToast } from '../lib/toast.js';
 import { MidiDropOverlay, useWindowMidiDrop } from './MidiDropOverlay.js';
 
@@ -59,7 +60,7 @@ export function AppShell({ children }: { children: React.ReactNode }): React.JSX
     setOpeningDroppedMidi(true);
     try {
       const project = await createStudioProjectFromMidiFile(file, api.createProject);
-      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      upsertProjectSummaryInCache(queryClient, project);
       navigate(`/studio/${project.id}`);
     } catch (err) {
       notifyToast('MIDI upload failed', {

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { PianoAudioEngine, stopAllAudioEngines } from '@noteloo/audio-engine';
 import { createBlankLocalProject, useStudioStore } from '@noteloo/editor-core';
+import type { ProjectDocument } from '@noteloo/shared';
 import {
   Badge,
   Button,
@@ -29,6 +30,11 @@ import {
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
 import { formatMidiImportError, parseLocalMidiFile } from '../lib/midiImport.js';
+import {
+  consumeStudioHandoff,
+  peekStudioHandoff,
+  upsertProjectSummaryInCache,
+} from '../lib/studioHandoff.js';
 import { loadStoredPlatformThemeColors } from '../lib/themeProvider.js';
 import { notifyToast } from '../lib/toast.js';
 import { MidiDropOverlay, useWindowMidiDrop } from '../components/MidiDropOverlay.js';
@@ -40,10 +46,26 @@ import { StudioViewport3D } from '../components/studio/StudioViewport3D.js';
 
 export function StudioPage(): React.JSX.Element {
   const { projectId } = useParams<{ projectId?: string }>();
+  const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { user, getToken } = useNotelooAuth();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
+
+  const handoffId = (location.state as { studioHandoffId?: string } | null)?.studioHandoffId;
+  const initialRouteKey = projectId && projectId !== 'new' ? projectId : '__new__';
+  const initialReady = useMemo(() => {
+    const storeProj = useStudioStore.getState().project;
+    if (handoffId) {
+      const entry = peekStudioHandoff(handoffId);
+      if (entry && storeProj?.id === entry.draft.id) return true;
+    }
+    if (initialRouteKey !== '__new__') {
+      if (storeProj?.id === initialRouteKey) return true;
+      if (queryClient.getQueryData<ProjectDocument>(['project', initialRouteKey])) return true;
+    }
+    return false;
+  }, [handoffId, initialRouteKey, queryClient]);
 
   const audioEngine = useMemo(() => new PianoAudioEngine(), []);
   const seekRequestRef = useRef<((sec: number) => void) | null>(null);
@@ -64,7 +86,7 @@ export function StudioPage(): React.JSX.Element {
   const undo = useStudioStore((s) => s.undo);
   const redo = useStudioStore((s) => s.redo);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialReady);
   const [exportOpen, setExportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
 
@@ -143,40 +165,108 @@ export function StudioPage(): React.JSX.Element {
 
   const loadedRouteKeyRef = useRef<string | null>(null);
   const savingInFlightRef = useRef(false);
+  const pendingHandoffPersistRef = useRef<Promise<ProjectDocument> | null>(null);
   const apiRef = useRef(api);
   apiRef.current = api;
   const userIdRef = useRef(user?.id);
   userIdRef.current = user?.id;
 
-  // Load project for explicit :projectId, or start a clean blank Studio session for /studio/new
-  // without auto-creating hardcoded mock/demo projects in the database.
+  // Load project for explicit :projectId, consume instant Live->Studio handoff,
+  // or start a clean blank Studio session for /studio/new.
   useEffect(() => {
     const routeKey = projectId && projectId !== 'new' ? projectId : '__new__';
-    if (loadedRouteKeyRef.current === routeKey) {
+    const handoff = routeKey === '__new__' ? peekStudioHandoff(handoffId) : null;
+    const effectiveKey = handoff ? handoff.draft.id : routeKey;
+
+    if (loadedRouteKeyRef.current === effectiveKey) {
       setLoading(false);
       return;
     }
 
     stopPlaybackForLeave();
     let cancelled = false;
+
+    if (handoff) {
+      const currentStoreProj = useStudioStore.getState().project;
+      if (currentStoreProj?.id !== handoff.draft.id) {
+        loadProject(handoff.draft);
+      }
+      loadedRouteKeyRef.current = handoff.draft.id;
+      setLoading(false);
+      setSaveStatus('saving');
+      savingInFlightRef.current = true;
+      pendingHandoffPersistRef.current = handoff.persistPromise;
+
+      void handoff.persistPromise
+        .then((created) => {
+          consumeStudioHandoff(handoffId);
+          if (pendingHandoffPersistRef.current === handoff.persistPromise) {
+            pendingHandoffPersistRef.current = null;
+          }
+          savingInFlightRef.current = false;
+
+          const latest = useStudioStore.getState();
+          if (latest.project?.id !== handoff.draft.id) return;
+          const editedWhileSaving = latest.saveStatus === 'unsaved';
+          markProjectPersisted(created);
+          if (editedWhileSaving) {
+            setSaveStatus('unsaved');
+          }
+          loadedRouteKeyRef.current = created.id;
+          if (isMountedRef.current && !cancelled) {
+            navigate(`/studio/${created.id}`, { replace: true });
+          }
+        })
+        .catch(() => {
+          consumeStudioHandoff(handoffId);
+          if (pendingHandoffPersistRef.current === handoff.persistPromise) {
+            pendingHandoffPersistRef.current = null;
+          }
+          savingInFlightRef.current = false;
+          if (useStudioStore.getState().project?.id === handoff.draft.id) {
+            setSaveStatus('error');
+          }
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
     async function init() {
+      if (routeKey === '__new__') {
+        const blank = createBlankLocalProject(
+          userIdRef.current ?? 'local-user',
+          loadStoredPlatformThemeColors(),
+        );
+        loadedRouteKeyRef.current = routeKey;
+        loadProject(blank);
+        setLoading(false);
+        return;
+      }
+
+      // Fast path: hydrate directly from store or React Query cache with zero network round trip
+      const storeMatch = useStudioStore.getState().project;
+      const cachedProject =
+        storeMatch?.id === routeKey
+          ? storeMatch
+          : queryClient.getQueryData<ProjectDocument>(['project', routeKey]);
+      if (cachedProject) {
+        if (storeMatch?.id !== cachedProject.id) {
+          loadProject(cachedProject);
+        }
+        loadedRouteKeyRef.current = routeKey;
+        setLoading(false);
+        return;
+      }
+
       setLoading(true);
       try {
-        if (routeKey === '__new__') {
-          const blank = createBlankLocalProject(
-            userIdRef.current ?? 'local-user',
-            loadStoredPlatformThemeColors(),
-          );
-          if (!cancelled) {
-            loadedRouteKeyRef.current = routeKey;
-            loadProject(blank);
-          }
-        } else {
-          const fetched = await apiRef.current.getProject(routeKey);
-          if (!cancelled) {
-            loadedRouteKeyRef.current = routeKey;
-            loadProject(fetched);
-          }
+        const fetched = await apiRef.current.getProject(routeKey);
+        if (!cancelled) {
+          queryClient.setQueryData<ProjectDocument>(['project', fetched.id], fetched);
+          loadedRouteKeyRef.current = routeKey;
+          loadProject(fetched);
         }
       } catch (err) {
         if (!cancelled) {
@@ -200,10 +290,22 @@ export function StudioPage(): React.JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [projectId, loadProject, stopPlaybackForLeave]);
+  }, [
+    projectId,
+    handoffId,
+    loadProject,
+    markProjectPersisted,
+    navigate,
+    queryClient,
+    setSaveStatus,
+    stopPlaybackForLeave,
+  ]);
 
   // Explicit & Autosave handler
   const saveNow = useCallback(async () => {
+    if (pendingHandoffPersistRef.current) {
+      await pendingHandoffPersistRef.current.catch(() => undefined);
+    }
     const current = useStudioStore.getState().project;
     if (!current || savingInFlightRef.current) return;
     savingInFlightRef.current = true;
@@ -225,7 +327,7 @@ export function StudioPage(): React.JSX.Element {
         });
         loadedRouteKeyRef.current = created.id;
         markProjectPersisted(created);
-        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+        upsertProjectSummaryInCache(queryClient, created);
         if (isMountedRef.current) {
           navigate(`/studio/${created.id}`, { replace: true });
         }
@@ -244,7 +346,7 @@ export function StudioPage(): React.JSX.Element {
           exportSettings: current.exportSettings,
         });
         setSaveStatus('saved', updated.updatedAt);
-        void queryClient.invalidateQueries({ queryKey: ['projects'] });
+        upsertProjectSummaryInCache(queryClient, updated);
       }
     } catch {
       setSaveStatus('error');

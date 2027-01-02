@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { PianoAudioEngine } from '@noteloo/audio-engine';
+import { useStudioStore } from '@noteloo/editor-core';
 import {
   midiToNoteName,
   type LiveMidiNoteEvent,
@@ -41,7 +42,6 @@ import {
   Disc3,
   ExternalLink,
   Image as ImageIcon,
-  Loader2,
   Radio,
   Save,
   Trash2,
@@ -60,6 +60,13 @@ import { Background2DControls, type Background2DPatch } from '../components/stud
 import { useSharedWebMidi } from '../hooks/useSharedWebMidi.js';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
+import {
+  LIVE_RECORDINGS_QUERY_KEY,
+  deleteLiveRecordingOptimistic,
+  renameLiveRecordingOptimistic,
+  saveLiveRecordingOptimistic,
+} from '../lib/liveRecordingsOptimistic.js';
+import { createStudioProjectHandoff } from '../lib/studioHandoff.js';
 import { usePlatformTheme } from '../lib/themeProvider.js';
 import { notifyToast } from '../lib/toast.js';
 
@@ -85,7 +92,7 @@ const QWERTY_TO_MIDI: Record<string, number> = {
 };
 
 export function LivePage(): React.JSX.Element {
-  const { getToken } = useNotelooAuth();
+  const { user, getToken } = useNotelooAuth();
   const { colors: themeColors } = usePlatformTheme();
   const api = useMemo(() => createApiClient(getToken), [getToken]);
   const queryClient = useQueryClient();
@@ -146,7 +153,6 @@ export function LivePage(): React.JSX.Element {
 
   // Recording live performance to MIDI
   const [isRecording, setIsRecording] = useState(false);
-  const [savingRecordingMode, setSavingRecordingMode] = useState<'save' | 'studio' | null>(null);
   const [recordingElapsedSec, setRecordingElapsedSec] = useState(0);
   const [recordedNoteCount, setRecordedNoteCount] = useState(0);
   const isRecordingRef = useRef(false);
@@ -159,15 +165,19 @@ export function LivePage(): React.JSX.Element {
   isRecordingRef.current = isRecording;
 
   const recordingsQuery = useQuery({
-    queryKey: ['live-recordings'],
+    queryKey: LIVE_RECORDINGS_QUERY_KEY,
     queryFn: api.listLiveRecordings,
   });
 
   const renameRecordingMutation = useMutation({
     mutationFn: ({ id, title }: { id: string; title: string }) =>
-      api.updateLiveRecording(id, { title }),
+      renameLiveRecordingOptimistic({
+        queryClient,
+        id,
+        title,
+        updateRecording: api.updateLiveRecording,
+      }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['live-recordings'] });
       notifyToast('Recording renamed', { variant: 'success' });
     },
     onError: (err) => {
@@ -179,9 +189,13 @@ export function LivePage(): React.JSX.Element {
   });
 
   const deleteRecordingMutation = useMutation({
-    mutationFn: api.deleteLiveRecording,
+    mutationFn: (id: string) =>
+      deleteLiveRecordingOptimistic({
+        queryClient,
+        id,
+        deleteRecording: api.deleteLiveRecording,
+      }),
     onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['live-recordings'] });
       notifyToast('Recording deleted', { variant: 'success' });
     },
     onError: (err) => {
@@ -613,73 +627,87 @@ export function LivePage(): React.JSX.Element {
     return { parsed, duration, title };
   };
 
-  const handleOpenRecordingInStudio = async (recording: LiveRecording) => {
-    try {
-      const scene = applyPlatformThemeToSceneConfig(structuredClone(DEFAULT_SCENE_CONFIG), themeColors);
-      scene.piano.model = recording.pianoModel ?? 'concert-grand';
-      scene.audio.preset = recording.audioPreset ?? DEFAULT_SCENE_CONFIG.audio.preset;
-      const project = await api.createProject({
-        title: recording.title,
-        duration: Math.max(2, Math.ceil(recording.midi.duration + 1)),
-        midi: recording.midi,
-        scene,
-      });
-      void queryClient.invalidateQueries({ queryKey: ['projects'] });
-      navigate(`/studio/${project.id}`);
-    } catch (err) {
-      notifyToast('Could not open recording in Studio', {
-        description: err instanceof Error ? err.message : 'Server error',
-        variant: 'error',
-      });
-    }
+  const openInstantInStudio = (params: {
+    title: string;
+    duration: number;
+    midi: ParsedMidi;
+    model: PianoModelType;
+    preset: AudioEngineConfig['preset'];
+  }) => {
+    const scene = applyPlatformThemeToSceneConfig(structuredClone(DEFAULT_SCENE_CONFIG), themeColors);
+    scene.piano.model = params.model;
+    scene.audio.preset = params.preset;
+
+    const { handoffId, draft } = createStudioProjectHandoff({
+      userId: user?.id ?? 'local-user',
+      title: params.title,
+      duration: params.duration,
+      midi: params.midi,
+      scene,
+      queryClient,
+      createProject: api.createProject,
+    });
+
+    // Hydrate the Studio store synchronously so StudioPage renders on Frame 1 with zero spinner
+    useStudioStore.getState().loadProject(draft);
+    navigate('/studio/new', { state: { studioHandoffId: handoffId } });
   };
 
-  const handleStopRecording = async (mode: 'save' | 'studio') => {
+  const handleOpenRecordingInStudio = async (recording: LiveRecording) => {
+    openInstantInStudio({
+      title: recording.title,
+      duration: Math.max(2, Math.ceil(recording.midi.duration + 1)),
+      midi: recording.midi,
+      model: recording.pianoModel ?? 'concert-grand',
+      preset: recording.audioPreset ?? DEFAULT_SCENE_CONFIG.audio.preset,
+    });
+  };
+
+  const handleStopRecording = (mode: 'save' | 'studio') => {
     const finalized = finalizeRecordedMidi();
     if (!finalized) return;
 
     const { parsed, duration, title } = finalized;
-    setSavingRecordingMode(mode);
-    try {
-      await api.createLiveRecording({
+
+    // Immediately add the recording to the Live Saved Recordings list (0 ms) and persist in background
+    const { persistedPromise } = saveLiveRecordingOptimistic({
+      queryClient,
+      userId: user?.id ?? 'local-user',
+      input: {
         title,
         duration,
         midi: parsed,
         pianoModel,
         audioPreset,
-      });
-      void queryClient.invalidateQueries({ queryKey: ['live-recordings'] });
-
-      if (mode === 'save') {
-        notifyToast('Recording saved to Live Saved Recordings', {
-          description: `${parsed.totalNotes} notes captured (${duration}s).`,
-          variant: 'success',
-        });
-        return;
-      }
-
-      const scene = applyPlatformThemeToSceneConfig(structuredClone(DEFAULT_SCENE_CONFIG), themeColors);
-      scene.piano.model = pianoModel;
-      scene.audio.preset = audioPreset;
-      const project = await api.createProject({
-        title,
-        duration,
-        midi: parsed,
-        scene,
-      });
-      void queryClient.invalidateQueries({ queryKey: ['projects'] });
-      navigate(`/studio/${project.id}`);
-    } catch (err) {
-      notifyToast(
-        mode === 'save' ? 'Could not save live recording' : 'Could not open recording in Studio',
-        {
+      },
+      createRecording: api.createLiveRecording,
+      updateRecording: api.updateLiveRecording,
+      deleteRecording: api.deleteLiveRecording,
+      onError: (err) => {
+        notifyToast('Could not save live recording', {
           description: err instanceof Error ? err.message : 'Server error',
           variant: 'error',
-        },
-      );
-    } finally {
-      setSavingRecordingMode(null);
+        });
+      },
+    });
+    void persistedPromise.catch(() => undefined);
+
+    if (mode === 'save') {
+      notifyToast('Recording saved to Live Saved Recordings', {
+        description: `${parsed.totalNotes} notes captured (${duration}s).`,
+        variant: 'success',
+      });
+      return;
     }
+
+    // Open Studio immediately in parallel with saving the live recording and creating the project
+    openInstantInStudio({
+      title,
+      duration,
+      midi: parsed,
+      model: pianoModel,
+      preset: audioPreset,
+    });
   };
 
   const savedRecordingsCount = recordingsQuery.data?.length ?? 0;
@@ -864,21 +892,11 @@ export function LivePage(): React.JSX.Element {
             <Button
               size="sm"
               variant="cyan"
-              disabled={savingRecordingMode !== null}
               onClick={handleStartRecording}
               className="gap-1.5"
             >
-              {savingRecordingMode !== null ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Saving...
-                </>
-              ) : (
-                <>
-                  <Circle className="h-3.5 w-3.5 fill-current" />
-                  Record Take
-                </>
-              )}
+              <Circle className="h-3.5 w-3.5 fill-current" />
+              Record Take
             </Button>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -894,8 +912,7 @@ export function LivePage(): React.JSX.Element {
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={savingRecordingMode !== null}
-                onClick={() => void handleStopRecording('save')}
+                onClick={() => handleStopRecording('save')}
                 className="gap-1.5 border border-[#22D3EE]/40 text-[#22D3EE] hover:bg-[#22D3EE]/10"
                 title="Stop recording and save to Live Saved Recordings"
               >
@@ -905,8 +922,7 @@ export function LivePage(): React.JSX.Element {
               <Button
                 size="sm"
                 variant="default"
-                disabled={savingRecordingMode !== null}
-                onClick={() => void handleStopRecording('studio')}
+                onClick={() => handleStopRecording('studio')}
                 className="gap-1.5"
                 title="Stop recording, save it, and open immediately in 3D Studio"
               >
@@ -916,7 +932,6 @@ export function LivePage(): React.JSX.Element {
               <Button
                 size="icon-sm"
                 variant="ghost"
-                disabled={savingRecordingMode !== null}
                 onClick={handleDiscardRecording}
                 title="Discard current recording"
                 className="text-[#A1A1AA] hover:text-[#EF4444]"
