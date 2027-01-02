@@ -35,7 +35,7 @@ export function BlogsPage(): React.JSX.Element {
             Noteloo Blog
           </h1>
           <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-[#A1A1AA] sm:text-[15px]">
-            Plain-English engineering stories, audio and video architecture deep dives, and updates from Noteloo.
+            Simple, clear guides to how Noteloo turns MIDI into realistic piano sound and smooth video.
           </p>
 
           {/* Horizontal tag filter bar with counts */}

@@ -47,11 +47,11 @@ export interface BlogPost {
 export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
   {
     slug: 'how-we-optimized-browser-video-and-studio-audio-rendering',
-    title: 'How We Made Browser Video & Studio Audio Exports Dramatically Faster — Without Losing Quality',
+    title: 'How Noteloo Exports Fast Piano Videos and Audio Right in Your Browser',
     description:
-      'A complete, plain-English journey from digital audio and video fundamentals to the exact bottlenecks that froze exports at 8% and 18% — and how we rebuilt both pipelines from the ground up.',
+      'A simple guide to what happens when you click Export, why exports used to feel stuck, and how we made both audio and video rendering much faster without losing quality.',
     date: 'December 15, 2026',
-    readingTime: '12 min read',
+    readingTime: '6 min read',
     tags: ['Audio Engine', 'Video Rendering', 'Performance', 'Architecture'],
     coverImage: '/blog/rendering-optimization-cover.jpg',
     coverAlt: 'Acoustic soundwaves transforming into crisp parallel video frames above dark piano keys',
@@ -63,92 +63,76 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
     sections: [
       {
         id: 'the-basics-what-happens-on-export',
-        title: 'Start From Zero: What Happens When You Click Export?',
+        title: '1. What Actually Happens When You Click Export?',
         blocks: [
           {
             type: 'paragraph',
-            text: 'Before diving into why exports used to hang and how we made them dramatically faster, it helps to build a crystal-clear picture of what Noteloo is actually doing inside your browser tab. Unlike a simple video player that streams a pre-made movie from a server, Noteloo is an entire recording studio and 3D animation workstation running locally on your computer.',
+            text: 'Noteloo does all of its audio and video work directly on your computer inside your browser tab. Your files are not uploaded to a remote rendering server, and there are no cloud queues or watermarks.',
           },
           {
             type: 'paragraph',
-            text: 'Everything begins with a MIDI file. A common misconception is that a MIDI file contains sound. It does not — a MIDI file is digital sheet music. It is a tiny list of timestamped instructions such as: "At 1.24 seconds, press Middle C with medium-strong force; press the sustain pedal down; release the key half a second later." That is why a three-minute piano concerto takes only a few kilobytes as a MIDI file.',
+            text: 'It all starts with your MIDI file. A MIDI file does not contain recorded audio — it is digital sheet music. It simply lists which piano key was pressed, when it was pressed, how hard it was played, and when the pedals moved.',
           },
           {
             type: 'bullets',
             items: [
               {
-                lead: 'Turning instructions into real sound (Audio Rendering):',
-                text: 'To turn that digital sheet music into a real stereo recording, the engine must generate 48,000 exact air-pressure measurements every single second for both your left and right ears. For a 3-minute song, that is 8.64 million stereo points computed from real studio recordings of a Yamaha C5 grand piano, shaped by sustain pedals, room acoustics, and mastering safeguards.',
+                lead: 'Step 1 — Building the audio:',
+                text: 'Noteloo reads every note and pedal event in your MIDI file and turns them into a stereo audio track using real studio piano recordings (or your chosen synth preset) at 48 kHz.',
               },
               {
-                lead: 'Turning instructions into smooth cinema (Deterministic Video Rendering):',
-                text: 'Most web visualizers cheat by screen-recording your live browser window, which drops frames whenever your laptop hiccups and drifts out of sync with the music. Noteloo never screen-records. Instead, it freezes the clock, draws Frame 1 at 0.000 seconds, hands that exact picture to your browser\'s hardware video encoder, steps the clock forward by 1/60th of a second, draws Frame 2, and repeats 10,800 times for a 3-minute 60fps video.',
+                lead: 'Step 2 — Drawing every video frame:',
+                text: 'Noteloo never screen-records your browser window, because screen recording drops frames whenever your computer gets busy. Instead, it steps through the song one exact frame at a time — drawing Frame 1, saving it to the video encoder, stepping forward by 1/60th of a second (for 60fps), drawing Frame 2, and repeating until the end.',
               },
               {
-                lead: 'Marrying picture and sound (Muxing):',
-                text: 'Once every video frame and the synchronized stereo audio track are encoded into compressed streams (like H.264 + AAC for MP4, or VP9 + Opus for WebM), Noteloo packages them together into one clean, watermark-free file ready to upload to YouTube, TikTok, or Reels.',
+                lead: 'Step 3 — Packaging the final file:',
+                text: 'Finally, Noteloo combines your video frames and synchronized audio into a single MP4 (H.264 + AAC) or WebM (VP9 + Opus) file ready to download and share.',
               },
             ],
           },
           {
             type: 'callout',
             tone: 'primary',
-            title: 'The Core Challenge of Running in a Browser',
-            text: 'Because all of this runs right on your machine with zero cloud rendering fees and zero upload waiting, every millisecond of wasted CPU, GPU, memory, or browser timer overhead shows up directly in how long you wait for your export.',
+            title: 'Why Speed Matters Here',
+            text: 'Because your browser is doing the work of both a recording studio and a video editor locally, any wasted CPU or graphics work shows up immediately as extra waiting time.',
           },
         ],
       },
       {
         id: 'why-exports-stalled-at-8-and-18-percent',
-        title: 'How It Worked Before: Why Exports Hung at 8% and 18%',
+        title: '2. Why Exports Used to Feel Stuck',
         blocks: [
           {
             type: 'paragraph',
-            text: 'Previously, clicking Render Video or Convert Audio felt broken right from the first second. Video exports jumped straight to 8% and froze there for one to two minutes before suddenly waking up and saying "Rendering frame 1". Audio exports jumped to around 18% and stalled just as mysteriously. Neither even started at 0%.',
-          },
-          {
-            type: 'paragraph',
-            text: 'Two completely separate issues collided to create that frustrating freeze: a visibility blind spot on the surface, and a pile-up of five deep performance bottlenecks underneath.',
-          },
-          {
-            type: 'subheading',
-            text: 'The Visibility Blind Spot',
-          },
-          {
-            type: 'paragraph',
-            text: 'When you clicked Render Video, the interface waited for a network call to record the export job before showing any progress bar, then ran setup synchronously without letting the browser paint 0%, and immediately landed on 8% ("Synthesizing studio audio track..."). Worse, the video exporter did not listen to sample-loading progress or audio-mixing progress at all — so while hundreds of megabytes of studio piano samples downloaded and thousands of notes mixed silently, the bar had no choice but to sit frozen at 8%.',
-          },
-          {
-            type: 'subheading',
-            text: 'The Five Hidden Performance Bottlenecks',
+            text: 'Before our recent rebuild, exports often appeared frozen near the beginning — sitting on one early percentage with no hint of what was happening. Two separate problems caused this: the progress bar hid early work, and the engine was doing far more work than necessary behind the scenes.',
           },
           {
             type: 'steps',
             items: [
               {
-                title: 'Thousands of "Ghost" Audio Channels Never Unplugged',
+                title: 'Silent Audio Channels Stayed Active Forever',
                 description:
-                  'For every note in your song, the old offline audio renderer built 3 to 6 live browser audio-graph components (attack sample, gain envelope, hammer release, string resonance) and connected them all at once. None were ever disconnected after their note finished, forcing the browser to process thousands of silent "ghost" channels on every single audio block for the entire length of the piece.',
+                  'In the old offline audio renderer, every note created several browser audio nodes that stayed connected for the entire song even after the note went silent. On long pieces with thousands of notes, the browser spent most of its time processing silence.',
               },
               {
-                title: 'An Empty Background Clock Throttled by the Browser',
+                title: 'Browser Tab Throttling Slowed Everything Down',
                 description:
-                  'The previous offline audio wrapper ticked an unused internal transport clock once per second of song length using regular browser timers. Whenever you switched to another browser tab while waiting, browsers throttled those timers to 1 full second per tick — turning a 2-minute song into 2 full minutes of sitting completely idle before audio rendering even began.',
+                  'Regular browser timers slow way down when you switch to another tab. Because the old export loop relied on those timers, switching tabs while waiting could make an export crawl.',
               },
               {
-                title: 'Heavy Main-Thread WAV Decoding & Double Reverb Generation',
+                title: 'Heavy Audio Decoding Blocked the Screen',
                 description:
-                  'Our studio Salamander piano uses uncompressed 48 kHz 24-bit studio recordings averaging 3.6 MB per file (up to 7.1 MB for deep bass notes). Decoding dozens of these files on the same thread that paints the interface froze the screen, while room reverb spun up two extra nested offline renders just to build a 1.25-second room echo fingerprint.',
+                  'Uncompressed 48 kHz 24-bit studio piano WAV files are large. Decoding them on the same main thread that draws buttons and progress bars made the page stutter while loading.',
               },
               {
-                title: 'Secretly Rendering 1080p Videos at 4K on High-DPI Screens',
+                title: 'High-DPI Screens Rendered Too Many Pixels',
                 description:
-                  'Modern Windows laptops (125%–150% display scaling) and Retina displays use a pixel multiplier so interface text looks razor sharp. Previously, the video exporter accidentally inherited that screen multiplier! Asking for a 1080p video on a 200% display caused the 3D engine to render 3840 × 2160 (4K — four times as many pixels!) and force the video encoder to compress four times the pixel data.',
+                  'Laptops with 125%, 150%, or 200% display scaling make text look sharper, but the old video exporter accidentally multiplied export resolution by that screen scale. A 1080p export on a 200% screen ended up rendering 4K pixels — four times the work.',
               },
               {
-                title: 'Rebuilding the Whole Stage Every Frame While Fighting the Live 3D View',
+                title: 'The Live Studio Kept Running in the Background',
                 description:
-                  'If a project had camera or lighting keyframes, the exporter cloned the entire scene settings and rewrote all 176 3D and 2D piano key materials on every single frame — while the live 3D Studio canvas behind the popup continued rendering 60 frames per second, fighting for the exact same graphics card.',
+                  'While your export was running, the live 3D piano viewport behind the export window kept drawing at 60fps, competing for the exact same graphics card.',
               },
             ],
           },
@@ -156,113 +140,65 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
       },
       {
         id: 'optimizing-the-audio-pipeline',
-        title: 'Rebuilding Audio Rendering: From Minutes to Under a Second',
+        title: '3. How We Made Audio Rendering Much Faster',
         blocks: [
           {
             type: 'paragraph',
-            text: 'To fix audio rendering without sacrificing a shred of musical realism, we stepped back and asked a simple engineering question: what is the browser actually doing with each piano note, and how much of that work is genuinely musical versus pure plumbing overhead?',
-          },
-          {
-            type: 'subheading',
-            text: '1. Replacing 10,000 Audio-Graph Channels With Direct Studio Mixing',
-          },
-          {
-            type: 'paragraph',
-            text: 'Imagine a real recording studio with a 10,000-channel mixing board. Even if only 8 keys are ringing at any moment in a piano piece, plugging 10,000 separate microphone channels into the board and leaving every single one switched on for the whole song wastes 99.9% of the console\'s effort summing silence.',
-          },
-          {
-            type: 'paragraph',
-            text: 'For our default Salamander 48 kHz 24-bit piano, we replaced that giant web of temporary browser nodes with a direct, sample-accurate stereo mixer. Instead of wiring thousands of permanent nodes across the full timeline, the new mixer walks through your performance note by note and adds each note strictly into the exact 1-to-3-second slice of stereo audio where it is actually heard. It reads directly from our decoded studio sample cache in memory — eliminating hundreds of megabytes of duplicate buffer copies — and pauses briefly every ~18 milliseconds to keep the interface alive and immediately responsive to Cancel.',
-          },
-          {
-            type: 'subheading',
-            text: '2. Single-Source Hardware Reverb & Instant Cached Room Fingerprints',
-          },
-          {
-            type: 'paragraph',
-            text: 'Acoustic reverb works through a mathematical operation called convolution: blending your dry piano sound with an "impulse response" — the acoustic fingerprint of how sound decays inside a room. Previously, Noteloo launched two nested offline audio renders just to generate that 1.25-second fingerprint every time you clicked Export, and ran the convolution node even if you turned Stage Reverb down to 0%.',
-          },
-          {
-            type: 'paragraph',
-            text: 'Now, Noteloo computes that exact stereo room fingerprint directly in under 2 milliseconds and caches it in memory. If your Stage Reverb slider is set to 0%, reverb is bypassed completely at zero cost. When reverb is active, we feed the finished stereo dry mix through a single native hardware-accelerated convolution pass — just two audio nodes total instead of ten thousand — finishing a full multi-minute track in a fraction of a second.',
-          },
-          {
-            type: 'subheading',
-            text: '3. Windowed Cleanup for Every Other Piano & Synth Preset',
-          },
-          {
-            type: 'paragraph',
-            text: 'Noteloo also includes Reference Grand, Rich Grand, Concert Grand, Soft Felt, Electric Rhodes, and Aurora Synth. For all of those presets, we eliminated the unused internal transport clock (completely eradicating background-tab stalls) and switched to windowed scheduling: the renderer schedules notes in compact 6-to-10-second windows, pauses briefly at each window boundary to disconnect every finished voice from the audio graph, reports exact playback-second progress, checks for cancellation, and resumes. The active audio graph stays lean from start to finish.',
-          },
-          {
-            type: 'subheading',
-            text: '4. Parallel Off-Thread Sample Decoding & Smart Browser Caching',
-          },
-          {
-            type: 'paragraph',
-            text: 'On your first export with a newly loaded piece, Noteloo still needs to fetch any Salamander 24-bit studio recordings not yet in memory. To make that dramatically smoother and faster, we upgraded four pieces at once:',
+            text: 'To speed up audio without changing how your piano sounds, we removed wasted work at every step of the audio pipeline:',
           },
           {
             type: 'bullets',
             items: [
               {
-                lead: 'Multi-core background decoding:',
-                text: 'Large 24-bit studio WAV files are handed off with zero-copy transfers to a pool of parallel background worker threads across your CPU cores, decoding audio without ever freezing a single UI animation.',
+                lead: 'Direct stereo mixing for Salamander:',
+                text: 'Instead of keeping thousands of Web Audio nodes wired up for the whole song, our default Salamander piano now mixes each note directly into the exact time slice where it actually plays, reading straight from cached decoded audio in memory.',
               },
               {
-                lead: 'Skipping inaudible release files:',
-                text: 'Very short staccato notes or heavily decayed holds fall below the audibility threshold for string-resonance layers. The loader now applies the exact same audibility rule upfront so it never wastes bandwidth downloading release recordings that would never play.',
+                lead: 'Cached room reverb (and zero work at 0%):',
+                text: 'Room reverb uses a small stereo room sound profile that is now generated once and cached in memory. If you set Stage Reverb to 0%, reverb is skipped completely. When it is on, it runs once across the finished dry mix instead of per note.',
               },
               {
-                lead: 'Immutable HTTP caching:',
-                text: 'Studio piano sample files are now served with long-lived immutable cache headers so repeat sessions pull recordings straight from your browser\'s fast local disk cache instead of re-downloading.',
+                lead: 'Background multi-core sample decoding:',
+                text: 'Large 24-bit WAV piano files are decoded on background worker threads across your CPU cores so the interface stays smooth. The loader also skips downloading release layers that would be too quiet to hear.',
               },
               {
-                lead: 'Export priority over background preloading:',
-                text: 'Startup background preloading now uses gentler concurrency so clicking Export immediately gets full download priority.',
+                lead: 'Faster WAV and parallel multi-format export:',
+                text: 'Uncompressed WAV files (16-bit, 24-bit, or 32-bit Float) are now written directly as standard RIFF WAVE files. When you export multiple formats at once (FLAC, WAV, MP3, M4A, AAC, OGG), Noteloo encodes them in parallel.',
               },
             ],
-          },
-          {
-            type: 'subheading',
-            text: '5. Direct High-Speed WAV Packaging & Parallel Format Encoding',
-          },
-          {
-            type: 'paragraph',
-            text: 'When exporting uncompressed WAV (16-bit PCM, 24-bit Studio PCM, or 32-bit Float), routing raw audio through a general-purpose packetized media encoder added unnecessary slicing overhead. Noteloo now writes standard RIFF WAVE files with full metadata tags directly from the rendered stereo channels — completing in milliseconds instead of seconds. For FLAC, MP3, M4A, AAC, and OGG Opus, all selected formats encode in parallel while reusing memory buffers and reporting live per-chunk percentages.',
           },
         ],
       },
       {
         id: 'optimizing-the-video-pipeline',
-        title: 'Rebuilding Video Rendering: Exact Pixels, Zero Wasted GPU Work',
+        title: '4. How We Made Video Rendering Much Faster',
         blocks: [
           {
             type: 'paragraph',
-            text: 'Once audio rendering dropped from over a minute to under a second, the spotlight moved squarely onto video frame rendering and compression. Even a modest 2-minute 60fps video contains 7,200 full 3D frames — meaning any tiny inefficiency per frame multiplies 7,200 times.',
+            text: 'A 3-minute 60fps video contains 10,800 individual frames, so even a small saving per frame adds up quickly.',
           },
           {
             type: 'steps',
             items: [
               {
-                title: 'Locking Exact 1× Target Resolution (Up to 4× Less GPU & Encoder Load)',
+                title: 'Locked Exact 1× Export Resolution',
                 description:
-                  'Export surfaces are now locked strictly to a 1× pixel ratio matching your chosen preset — 1920 × 1080 for 1080p, 2560 × 1440 for 1440p, 3840 × 2160 for 4K — regardless of whether your monitor is set to 125%, 150%, or 200% scaling. On a 200% Retina or HiDPI laptop, this single fix cuts both graphics shading and video compression work by 75%.',
+                  'Exports are now locked to the exact pixel size you choose — 720p, 1080p (1920 × 1080), 1440p (2560 × 1440), or 4K (3840 × 2160) — regardless of your monitor scaling.',
               },
               {
-                title: 'Pausing the Live 3D Studio Viewport During Export',
+                title: 'Paused Live Viewport During Export',
                 description:
-                  'Your graphics card no longer splits its attention between rendering the background Studio editor at 60fps and rendering your exported video. The instant you click Render Video, Noteloo pauses the live background viewport (and any active preview playback) so 100% of your GPU and main thread are dedicated to finishing your export.',
+                  'As soon as you start rendering, Noteloo pauses the live Studio canvas behind the modal so your graphics card can focus 100% on your export.',
               },
               {
-                title: 'Pre-Compiled Keyframes & Lightweight Frame Updates',
+                title: 'Pre-Compiled Camera & Lighting Keyframes',
                 description:
-                  'Instead of re-sorting keyframes and cloning the full Studio configuration on every frame, Noteloo now compiles and sorts all camera, lighting, and 2D backdrop keyframes once before Frame 0. During the frame loop, it updates only the exact animated values in place — eliminating thousands of redundant material writes and garbage-collection pauses.',
+                  'Instead of sorting keyframes and copying the full scene config on every frame, Noteloo compiles all keyframes once before Frame 1 and updates only the changing values each frame.',
               },
               {
-                title: 'Background-Tab-Proof Pacing & Industry-Standard 2-Second Keyframes',
+                title: 'Tab-Friendly Pacing & 2-Second Video Keyframes',
                 description:
-                  'Previously, yielding with a standard browser timer every 4 frames added 4ms delays in the foreground and catastrophic 1,000ms delays if you switched tabs. Now, the loop updates the progress UI smoothly on a ~12 Hz wall-clock rhythm using instant message-channel yields that keep full speed even if you minimize or switch tabs. We also switched video compression from 1-second to standard 2-second keyframe spacing and close video/audio tracks immediately once fed so memory is reclaimed early.',
+                  'The export loop uses non-throttled browser yields so it keeps moving even if you switch tabs, and uses standard 2-second video keyframe spacing for cleaner compression.',
               },
             ],
           },
@@ -270,50 +206,41 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
       },
       {
         id: 'before-vs-after-comparison',
-        title: 'Before vs. After: The Complete Pipeline Side by Side',
+        title: '5. Before vs. After at a Glance',
         blocks: [
           {
-            type: 'paragraph',
-            text: 'Here is how every part of the export experience changed from the old architecture to the optimized pipeline:',
-          },
-          {
             type: 'comparison',
-            columns: ['Pipeline Stage', 'Before Optimization', 'After Optimization'],
+            columns: ['Step', 'Before', 'Now'],
             rows: [
               [
-                'Export startup',
-                'Blocked on network job creation, skipped 0%, froze at 8% (video) or ~18% (audio).',
-                'Paints 0% immediately on click; remote job tracking runs asynchronously in parallel.',
+                'Starting an export',
+                'Delayed showing progress and jumped past 0%.',
+                'Shows 0% right away and lists every active stage live.',
               ],
               [
-                'Salamander audio mixing',
-                '6,000–18,000 live Web Audio nodes left connected across the entire song duration.',
-                'Direct stereo sample mixer processing each note only over its active duration (~50×–150× faster).',
+                'Salamander audio mix',
+                'Thousands of audio nodes stayed connected for the full song.',
+                'Direct stereo mixer processes each note only while it plays.',
               ],
               [
-                'Room reverb setup',
-                'Generated twice per export via nested offline audio contexts, even at 0% wet.',
-                'Deterministic room IR cached in < 2 ms; bypassed at 0% wet; single hardware convolution pass when active.',
+                'Room reverb',
+                'Rebuilt the room profile on each export, even when turned off.',
+                'Cached in memory and skipped completely when set to 0%.',
               ],
               [
-                '24-bit WAV decoding',
-                'Decoded synchronously on the main UI thread, freezing progress animations.',
-                'Decoded in parallel across CPU cores via zero-copy background workers + immutable browser cache.',
+                'Piano sample decoding',
+                'Decoded on the main UI thread, causing screen stutters.',
+                'Decoded on background worker threads with browser caching.',
               ],
               [
-                'WAV audio export',
-                'Sliced through packetized encoder loop (~1–2 seconds for a full track).',
-                'Direct RIFF WAVE binary builder with INFO tags (typically 10–60 milliseconds).',
+                'Video resolution',
+                'Multiplied by monitor scaling (rendering oversized frames on HiDPI screens).',
+                'Strictly locked to 1× exact target pixels.',
               ],
               [
-                'Video export resolution',
-                'Multiplied by monitor scaling (up to 4K pixels rendered for a 1080p export).',
-                'Locked strictly to 1× exact requested pixel dimensions (up to 4× fewer pixels on HiDPI screens).',
-              ],
-              [
-                'Background tab & GPU focus',
-                'Throttled by browser timers while competing with the live 60fps Studio viewport.',
-                'Non-throttled cooperative yields + live 3D Studio viewport automatically paused during export.',
+                'GPU & tab behavior',
+                'Competed with the live 60fps Studio view and slowed in background tabs.',
+                'Pauses live Studio during export and avoids background timer throttling.',
               ],
             ],
           },
@@ -321,73 +248,34 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
       },
       {
         id: 'is-the-output-quality-identical',
-        title: 'The Big Question: Is Output Audio & Video Quality Identical?',
+        title: '6. Does It Still Look and Sound Just as Good?',
         blocks: [
           {
             type: 'paragraph',
-            text: 'Whenever something suddenly becomes dramatically faster, every careful musician and creator rightly asks: "Did you cut corners? Does my piano still sound as rich, and is my video still as sharp?" The short answer is no corners were cut — audio fidelity is mathematically preserved, and exported video sharpness is actually cleaner and truer to your chosen resolution.',
-          },
-          {
-            type: 'subheading',
-            text: 'Audio Fidelity: Zero Compromise on Tone or Dynamics',
+            text: 'Yes. We sped things up by removing wasted work, not by lowering quality.',
           },
           {
             type: 'bullets',
             items: [
               {
-                lead: 'Exact same 48 kHz 24-bit Yamaha C5 studio recordings:',
-                text: 'Noteloo uses the exact same uncompressed Salamander recordings and multi-velocity layers — nothing is downgraded to lower bitrates or lower sample rates.',
+                lead: 'Same studio piano sound:',
+                text: 'Noteloo still uses the exact same 48 kHz 24-bit Yamaha C5 Salamander recordings, pedal physics, release layers, room reverb, and anti-clipping protection.',
               },
               {
-                lead: 'Faithful acoustic physics and gain staging:',
-                text: 'The direct mixer replicates every single acoustic detail of the live Salamander engine: the exact velocity curve, gentle chord polyphony headroom so dense 10-note chords never clip or pump, bass low-mid clarity shaping, treble mechanical keybed-thud filtering, the natural two-stage felt-damper release envelope, hammer-release noises, sympathetic string-resonance layers, MIDI CC 64/66/67 pedal sustain, CC 7/11 track volume automation, stereo panning, Low/High EQ shelves, parallel damped room reverb, and our transparent anti-clipping peak guard.',
+                lead: 'Crisp native video:',
+                text: 'Rendering at exact 1× target pixels avoids awkward downscaling blur on high-DPI laptops, while every shader, light, particle, and keyframe renders at the exact same timestamp.',
               },
               {
-                lead: 'Bit-exact lossless exports:',
-                text: 'Exporting FLAC or WAV produces genuine uncompressed or bit-exact lossless 16-bit, 24-bit, or 32-bit Float masters, verified by round-trip sample tests.',
-              },
-            ],
-          },
-          {
-            type: 'subheading',
-            text: 'Video Fidelity: Exact Pixels & Smarter Compression',
-          },
-          {
-            type: 'bullets',
-            items: [
-              {
-                lead: 'True 1:1 target pixels without scaling blur:',
-                text: 'Previously, rendering a 1080p export at 1.25× or 1.5× display scaling produced odd oversized frames that video players had to resize back down. Rendering at exact 1920 × 1080 (or exact 2560 × 1440 / 3840 × 2160) keeps falling note borders, piano keys, and shaders razor crisp at native resolution.',
-              },
-              {
-                lead: 'Identical deterministic visuals:',
-                text: 'Every shader, shadow setting, lighting rig, particle trajectory, and camera keyframe evaluates at the exact same mathematical frame timestamp as before — only the redundant background cloning and dead GPU contention were removed.',
-              },
-              {
-                lead: 'Cleaner bitrate efficiency:',
-                text: 'Moving from 1-second to industry-standard 2-second keyframe spacing lets H.264 and VP9 allocate more of your chosen bitrate to smooth motion and crisp glowing edges instead of repeating full keyframes twice as often.',
+                lead: 'Clear, honest progress:',
+                text: 'Both Video Export and MIDI-to-Audio now start cleanly at 0%, show every stage in plain language, and include a Timing Breakdown when finished.',
               },
             ],
           },
           {
             type: 'callout',
             tone: 'success',
-            title: 'Speed Through Eliminating Waste, Not Cutting Quality',
-            text: 'Every speedup came from removing invisible wasted work — silent audio channels, throttled empty clocks, duplicate buffer copies, redundant reverb builds, oversized HiDPI pixel buffers, and a competing background canvas — while keeping the musical DSP and visual shaders 100% intact.',
-          },
-        ],
-      },
-      {
-        id: 'transparent-progress-and-honest-etas',
-        title: 'Total Clarity: Live Stage Breakdown & Honest Estimated Timings',
-        blocks: [
-          {
-            type: 'paragraph',
-            text: 'Speed feels even better when you can actually see what is happening. Both Video Export and MIDI-to-Audio Export now run through a shared multi-stage progress tracker that starts strictly at 0% and reports every step clearly in plain language — from initializing the renderer and loading cached or remote piano samples (including megabytes downloaded), through mixing notes, applying reverb, encoding video frames with live FPS speed, muxing audio, and finalizing the file.',
-          },
-          {
-            type: 'paragraph',
-            text: 'We also made a deliberate decision about estimated remaining time (ETA): never fake it. Sample download speed cannot accurately predict how fast your graphics card will encode 4K H.264 video. So during unpredictable startup phases, Noteloo cleanly shows your live elapsed clock instead of throwing out a wild guess. Once inside a linear throughput phase — after measuring real progress over a short warmup — it displays a smoothed, genuinely accurate time estimate. And when your export finishes, a collapsible Timing Breakdown lets both creators and developers inspect the exact milliseconds and percentage share of every stage.',
+            title: 'The Bottom Line',
+            text: 'Faster exports come from cutting invisible waste — silent channels, extra pixel scaling, main-thread decoding, and background canvas contention — while keeping every note and pixel faithful to your project.',
           },
         ],
       },
@@ -395,11 +283,11 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
   },
   {
     slug: 'inside-noteloos-48khz-salamander-grand-piano-engine',
-    title: 'Inside Noteloo\'s 48 kHz 24-Bit Piano Engine: Turning MIDI Notes Into Concert Realism',
+    title: 'How Noteloo Turns MIDI Notes Into Realistic Grand Piano Sound',
     description:
-      'How Noteloo transforms simple key-press timestamps into expressive Yamaha C5 grand piano performances with velocity layers, acoustic damper physics, pedal resonance, and zero clipping.',
+      'A plain-English look at how Noteloo\'s 48 kHz 24-bit Salamander piano engine uses real Yamaha C5 recordings, pedals, and clean headroom to sound like an acoustic grand.',
     date: 'December 12, 2026',
-    readingTime: '8 min read',
+    readingTime: '4 min read',
     tags: ['Audio Engine', 'Piano Acoustics', 'Architecture'],
     coverImage: '/blog/salamander-piano-cover.jpg',
     coverAlt: 'Macro studio photograph of grand piano hammers and resonating copper strings with violet and cyan light ripples',
@@ -411,50 +299,50 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
     sections: [
       {
         id: 'beyond-beep-and-synth-pianos',
-        title: 'Why Most Browser Pianos Sound Thin or Harsh',
+        title: 'Why Basic Browser Pianos Sound Robotic',
         blocks: [
           {
             type: 'paragraph',
-            text: 'If you have ever played a MIDI file through a basic web synthesizer, you know the sound immediately: flat volume, robotic cutoffs the instant a key lifts, muddy bass chords that distort your headphones, and shrill upper treble keys that pierce your ears.',
+            text: 'Many web MIDI players use simple synthesized tones. Every note sounds flat, stops abruptly when a key lifts, and distorts when you play big chords.',
           },
           {
             type: 'paragraph',
-            text: 'A real acoustic grand piano behaves nothing like a simple electronic keyboard. Hitting a key softly does not just make the sound quieter — the felt hammer compresses differently against the steel strings, producing a warmer, mellower harmonic spectrum than a forceful fortissimo strike. Lifting your finger drops a wool felt damper onto the vibrating string, silencing the direct buzz quickly while leaving the wooden soundboard humming softly afterward.',
+            text: 'A real acoustic grand piano is much richer. Pressing a key gently produces a warm, mellow tone, while pressing hard creates a bright, bold attack. Letting go drops a felt damper onto the string so the note fades naturally instead of cutting off like a switch.',
           },
         ],
       },
       {
         id: 'multi-velocity-salamander-recordings',
-        title: 'Real 48 kHz 24-Bit Yamaha C5 Recordings Across Dynamics',
+        title: 'Built From Real Yamaha C5 Studio Recordings',
         blocks: [
           {
             type: 'paragraph',
-            text: 'At the heart of Noteloo\'s default Salamander instrument is a library of 48 kHz 24-bit stereo recordings captured from a real Yamaha C5 grand piano. Rather than stretching one single recording across all 88 keys, Noteloo maps recordings every minor third up the entire keyboard across multiple strike-strength layers — from delicate pianissimo whispers to commanding fortissimo strikes.',
+            text: 'Noteloo\'s default Salamander instrument uses real 48 kHz 24-bit stereo recordings of a Yamaha C5 grand piano. Recordings are sampled every three semitones across all 88 keys and across multiple strike strengths — from very soft playing to full-power chords.',
           },
           {
             type: 'paragraph',
-            text: 'To keep browser memory and loading practical on dense classical pieces without flattening dynamics, Noteloo inspects the exact notes in your song and loads only the keys and dynamic tiers your performance actually uses, smoothly balancing loudness whenever neighboring velocity layers meet.',
+            text: 'When you load a MIDI file, Noteloo inspects which notes and loudness levels your piece actually uses and loads only what is needed. That keeps memory usage practical without sacrificing expressive dynamics.',
           },
         ],
       },
       {
         id: 'the-hidden-layers-that-make-it-feel-alive',
-        title: 'The Mechanical & Acoustic Details You Feel Even When You Don\'t Notice Them',
+        title: 'Small Real-World Details That Make a Big Difference',
         blocks: [
           {
             type: 'bullets',
             items: [
               {
-                lead: 'Two-stage felt damper release:',
-                text: 'When you release a key, Noteloo does not cut the note abruptly or fade it out in a flat straight line. First, a brisk initial damping drop models the felt landing on the string so fast passages stay articulate; then a gentle secondary decay lets the body resonance fade naturally into the room. Top treble keys (above F#6) have no dampers on a real grand piano, so Noteloo lets them shimmer naturally.',
+                lead: 'Natural key release:',
+                text: 'When a key lifts, the note damps quickly at first and then lets the wooden body resonance fade softly. Just like a real grand piano, the highest treble keys (F6 and above) have no dampers and ring out naturally.',
               },
               {
-                lead: 'Hammer-release & string-resonance layers:',
-                text: 'When keys lift on a real piano, tiny mechanical hammer noises and subtle resonant overtones briefly bloom. Noteloo layers genuine recorded hammer-release and harmonic-resonance samples scaled by how long each key was held.',
+                lead: 'Mechanical & string resonance layers:',
+                text: 'Subtle recorded hammer-release sounds and string overtones play when keys lift, scaled by how long each note was held.',
               },
               {
-                lead: 'Full MIDI pedal & expression support:',
-                text: 'Beyond standard on/off sustain (CC 64), Noteloo honors half-pedaling, sostenuto (CC 66), soft una corda pedal (CC 67) which gently warms the tone and softens the strike, stereo panning (CC 10), and per-track volume and expression automation (CC 7 and CC 11). If a MIDI file has no pedal data recorded at all, Auto Sustain intelligently adds musical hold while still cleanly preventing repeated notes from muddying together.',
+                lead: 'Full piano pedal support:',
+                text: 'Noteloo supports Sustain (CC 64, including half-pedaling), Sostenuto (CC 66), and Soft pedal (CC 67), along with track volume (CC 7), expression (CC 11), and stereo pan (CC 10). If your MIDI has no pedal events at all, Auto Sustain adds natural hold without letting repeated notes blur together.',
               },
             ],
           },
@@ -462,21 +350,21 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
       },
       {
         id: 'clean-chords-and-transparent-headroom',
-        title: 'Keeping Massive 10-Note Chords Crystal Clear Without Clipping',
+        title: 'Big Chords Without Crackling or Distortion',
         blocks: [
           {
             type: 'paragraph',
-            text: 'One of the trickiest challenges in digital piano design is dynamic headroom. A solo quiet note needs enough presence to feel intimate, yet when a pianist slams a ten-note romantic chord with the sustain pedal held down, summing ten loud stereo recordings together easily exceeds digital maximum volume — causing ugly crackling distortion.',
+            text: 'Playing a soft single note should feel clear, while holding down a loud ten-note chord with the sustain pedal should never crackle or clip.',
           },
           {
             type: 'paragraph',
-            text: 'Instead of squashing the whole performance with heavy radio-style compression (which ruins classical piano dynamics), Noteloo combines gentle register shaping (trimming sub-bass mud and upper-treble keybed thud), smooth polyphonic headroom scaling when more than five notes ring simultaneously, and a transparent peak guard that stays completely 1-to-1 untouched throughout normal playing and only curves softly right below digital full scale.',
+            text: 'To keep loud passages clean without squashing quiet ones, Noteloo gently trims mud in the low bass and mechanical thud in the high treble, eases voice headroom smoothly when more than 5 notes ring at the same time, and finishes with a transparent peak guard that leaves normal playing untouched while softly catching sudden volume spikes.',
           },
           {
             type: 'callout',
             tone: 'secondary',
-            title: 'Seven Distinct Instruments Ready Out of the Box',
-            text: 'Alongside Salamander, Noteloo includes Reference Grand (studio natural with sympathetic resonance), Rich Grand (deep warm low-end), Concert Grand (bright and articulate), Soft Felt, Electric Rhodes, and Aurora Synth — all available both in real-time playback and lossless offline export.',
+            title: '7 Built-In Instruments',
+            text: 'Alongside Salamander, you can switch anytime between Reference Grand Piano, Rich Grand Piano, Concert Grand Piano, Soft Felt Piano, Electric Rhodes, and Aurora Synth — in live playback, Practice, Live MIDI, and audio/video export.',
           },
         ],
       },
@@ -484,11 +372,11 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
   },
   {
     slug: 'honest-progress-bars-and-accurate-export-etas',
-    title: 'Honest Progress Bars & Accurate ETAs: Designing Export Telemetry Users Can Trust',
+    title: 'How Noteloo Builds Honest Export Progress Bars and Time Estimates',
     description:
-      'Why media export progress bars commonly freeze or lie about remaining time, and how weighted multi-stage pipelines plus warmed-up throughput estimation solve it cleanly.',
+      'Why progress bars in media apps often freeze or guess wildly, and how Noteloo tracks every export stage openly from 0% to 100%.',
     date: 'December 14, 2026',
-    readingTime: '7 min read',
+    readingTime: '4 min read',
     tags: ['UX & Telemetry', 'Performance', 'Architecture'],
     coverImage: '/blog/export-telemetry-cover.jpg',
     coverAlt: 'Minimalist dark glassmorphic timeline bars and stepped stage nodes in violet and cyan over an obsidian grid',
@@ -500,57 +388,57 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
     sections: [
       {
         id: 'why-progress-bars-lose-trust',
-        title: 'Why Most Export Progress Bars Feel Broken',
+        title: 'Why Most Export Progress Bars Feel Untrustworthy',
         blocks: [
           {
             type: 'paragraph',
-            text: 'Everyone has stared at a progress bar stuck at 9% for two minutes wondering whether the app crashed, or watched an "Estimated time remaining" counter swing wildly from 4 seconds to 18 minutes and back down to 12 seconds. That happens for two simple reasons: hiding multi-step work behind one opaque bar, and extrapolating completely unrelated tasks from one another.',
+            text: 'We have all watched a progress bar sit stuck on one number for minutes, or seen a time estimate jump from 5 seconds to 10 minutes and back again. That happens when an app hides different kinds of work behind a single bar and guesses total time too early.',
           },
           {
             type: 'paragraph',
-            text: 'Exporting a music video is not one uniform job. Downloading piano samples depends on your internet connection or browser cache. Mixing audio depends on your CPU. Drawing 3D piano frames depends on your graphics card. Packaging an MP4 index depends on memory bandwidth. Dividing "total remaining percent" by how fast the first 5% went assumes your internet speed predicts your graphics card speed — which is almost never true.',
+            text: 'Exporting a piano video combines completely different tasks: loading samples depends on your network or cache, mixing audio depends on your CPU, and drawing frames depends on your graphics card. Your internet speed cannot predict how fast your graphics card will render video.',
           },
         ],
       },
       {
         id: 'weighted-stages-and-strict-zero-start',
-        title: 'Rule 1: Always Start at 0% and Show Every Stage Openly',
+        title: 'Always Start at 0% and Show Every Step',
         blocks: [
           {
             type: 'paragraph',
-            text: 'Before Noteloo runs a single heavy operation, it explicitly paints 0% on screen and hands control back to the browser for one display frame so you get instant visual confirmation the moment you click Export.',
+            text: 'The moment you click Export, Noteloo paints 0% on screen before starting any heavy work so you immediately know the export has begun.',
           },
           {
             type: 'paragraph',
-            text: 'From there, the pipeline breaks the entire export into clear, plain-language stages — initializing the renderer, loading piano samples, mixing audio, configuring encoders, rendering frames, muxing audio, and finalizing the file. If a stage does not apply (for example, you turned off audio or picked a synth preset without sample banks), its weight is automatically redistributed across the active stages so the progress bar smoothly spans the full 0% to 100% range without awkward jumps.',
+            text: 'Each export is split into clear, named steps — such as initializing the renderer, loading piano samples, mixing audio, setting up encoders, rendering frames, muxing audio, and finalizing the file. If a step is skipped (for example, if you turn off audio or pick a synth with no sample downloads), its share of the bar is automatically redistributed across the remaining steps so the percentage still moves smoothly from 0% to 100%.',
           },
         ],
       },
       {
         id: 'how-honest-eta-estimation-works',
-        title: 'Rule 2: Measure Real Speed First — Or Stay Quiet',
+        title: 'Measure Real Speed First — Never Fake an ETA',
         blocks: [
           {
             type: 'paragraph',
-            text: 'Our golden rule for estimated timings is simple: an honest blank is infinitely better than a wildly wrong guess. Instead of predicting total export duration from the first 100 milliseconds of setup, Noteloo enforces a strict measurement warmup inside each linear work stage:',
+            text: 'Our rule for remaining time is simple: it is better to show no estimate yet than to show a wrong one.',
           },
           {
             type: 'steps',
             items: [
               {
-                title: 'Warmup Gate Before Showing Any Estimate',
+                title: 'Short Warmup Before Guessing',
                 description:
-                  'No time estimate appears until a stage has been running for nearly a full second and completed enough real units (such as at least 12 video frames or several audio samples). Until then, you see a crisp live elapsed clock ticking every quarter-second.',
+                  'Noteloo waits until a stage has run for nearly a second and finished enough real work (such as at least 12 video frames or 3+ piano samples) before showing a time estimate. Until then, a live elapsed clock ticks smoothly every 0.25 seconds.',
               },
               {
-                title: 'Blended Recent + Overall Throughput',
+                title: 'Smoothed Speed Tracking',
                 description:
-                  'Once warmed up, Noteloo blends your overall average pace with a smoothed recent moving average. That prevents single busy frames (like a sudden burst of 500 particles) from making the timer jump erratically while still adapting smoothly if a song genuinely gets denser.',
+                  'Once warmed up, Noteloo blends your overall average speed with your recent speed so brief busy moments do not make the countdown jump wildly.',
               },
               {
-                title: 'Clear Step Scope vs. Overall Scope',
+                title: 'Step Estimates vs. Overall Estimates',
                 description:
-                  'During early steps like downloading studio samples, the timer clearly labels itself as a step estimate ("This step: ~8s left") rather than pretending to guess your graphics card speed later. Once inside the dominant final stage (video frame rendering or multi-format audio encoding), it upgrades to an accurate overall remaining-time estimate.',
+                  'During early steps like loading samples, the timer clearly shows time left for that step only. Once inside the main rendering or final encoding stage, it switches to an overall remaining-time estimate.',
               },
             ],
           },
@@ -558,15 +446,15 @@ export const BLOG_POSTS: ReadonlyArray<BlogPost> = [
       },
       {
         id: 'built-for-both-creators-and-developers',
-        title: 'Helping Both Creators and Developers See Where Time Goes',
+        title: 'Clear Timing Breakdown When Your Export Finishes',
         blocks: [
           {
             type: 'paragraph',
-            text: 'Right inside the live progress card, every stage displays its own live ticking duration and plain-English status — such as how many samples came from cache versus downloaded, how many notes have mixed, or how many frames per second your GPU is achieving relative to real time.',
+            text: 'While an export runs, each stage shows live details in plain English — how many piano samples came from cache versus downloaded, how many notes have been mixed, or how many frames per second your computer is rendering.',
           },
           {
             type: 'paragraph',
-            text: 'After the export finishes, a compact collapsible Timing Breakdown stays available right below your download card (and logs a neat summary table to browser DevTools), showing each stage\'s exact duration, visual percentage bar, and key metrics. Creators get peace of mind, and developers immediately spot any future bottleneck in seconds.',
+            text: 'When the export finishes, a collapsible Timing Breakdown lets you see how long every stage took and its share of the total time, making it easy to understand where your export time went.',
           },
         ],
       },
