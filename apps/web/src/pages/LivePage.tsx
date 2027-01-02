@@ -38,15 +38,12 @@ import {
 } from '@noteloo/ui';
 import {
   AlertTriangle,
-  Circle,
   Disc3,
-  ExternalLink,
   Image as ImageIcon,
   Radio,
-  Save,
-  Trash2,
   Usb,
 } from 'lucide-react';
+import { LiveRecordingTransport } from '../components/live/LiveRecordingTransport.js';
 import { LiveSavedRecordingsTab } from '../components/live/LiveSavedRecordingsTab.js';
 import {
   LiveStageTelemetry,
@@ -715,15 +712,15 @@ export function LivePage(): React.JSX.Element {
   return (
     <div className="flex h-full flex-col overflow-hidden bg-[#09090B]">
       {/* Live MIDI Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#292933] bg-[#121216] px-5 py-3">
-        <div className="flex flex-wrap items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-elevated)] px-5 py-3 sm:px-6">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
           <div className="flex items-center gap-3">
-            <Radio className="h-5 w-5 text-[#22D3EE]" />
+            <Radio className="h-[18px] w-[18px] shrink-0 text-[var(--noteloo-primary)]" />
             <div>
-              <h1 className="font-display text-base font-semibold text-[#E4E4E7]">
+              <h1 className="font-display text-[15px] font-semibold leading-tight tracking-[-0.015em] text-[var(--noteloo-text-primary)]">
                 Live MIDI Performance
               </h1>
-              <p className="text-[11px] text-[#A1A1AA]">
+              <p className="mt-0.5 text-xs leading-snug text-[var(--noteloo-text-secondary)]">
                 Connect a physical USB/Bluetooth MIDI keyboard or play via QWERTY / touch keys.
               </p>
             </div>
@@ -733,17 +730,17 @@ export function LivePage(): React.JSX.Element {
             value={activeTab}
             onValueChange={(v) => setActiveTab(v === 'recordings' ? 'recordings' : 'stage')}
           >
-            <TabsList>
-              <TabsTrigger value="stage" className="gap-1.5">
-                <Radio className="h-3.5 w-3.5 text-[#22D3EE]" />
+            <TabsList className="h-9 border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-background)]">
+              <TabsTrigger value="stage" className="group gap-1.5 px-3 text-xs">
+                <Radio className="h-3.5 w-3.5 text-[var(--noteloo-text-muted)] transition-colors group-data-[state=active]:text-[var(--noteloo-primary)]" />
                 Live Stage
               </TabsTrigger>
-              <TabsTrigger value="recordings" className="gap-1.5">
-                <Disc3 className="h-3.5 w-3.5 text-[#8B5CF6]" />
+              <TabsTrigger value="recordings" className="group gap-1.5 px-3 text-xs">
+                <Disc3 className="h-3.5 w-3.5 text-[var(--noteloo-text-muted)] transition-colors group-data-[state=active]:text-[var(--noteloo-primary)]" />
                 Live Saved Recordings
-                <Badge variant="secondary" className="ml-0.5 px-1.5 py-0 font-mono text-[10px]">
+                <span className="ml-0.5 rounded bg-[rgb(var(--noteloo-border-rgb)/0.5)] px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-[var(--noteloo-text-secondary)] transition-colors group-data-[state=active]:text-[var(--noteloo-text-primary)]">
                   {savedRecordingsCount}
-                </Badge>
+                </span>
               </TabsTrigger>
             </TabsList>
           </Tabs>
@@ -751,39 +748,51 @@ export function LivePage(): React.JSX.Element {
 
         {activeTab === 'stage' && (
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center rounded-lg border border-[#292933] bg-[#09090B] p-0.5">
-            <Button
-              size="sm"
-              variant={liveViewMode === '3d' ? 'default' : 'ghost'}
-              className="h-7 px-2.5 text-xs"
-              onClick={() => setLiveViewMode('3d')}
-            >
-              3D Stage
-            </Button>
-            <Button
-              size="sm"
-              variant={liveViewMode === '2d-88' ? 'default' : 'ghost'}
-              className="h-7 px-2.5 text-xs"
-              onClick={() => setLiveViewMode('2d-88')}
-            >
-              2D (88)
-            </Button>
-            <Button
-              size="sm"
-              variant={liveViewMode === '2d-61' ? 'default' : 'ghost'}
-              className="h-7 px-2.5 text-xs"
-              onClick={() => setLiveViewMode('2d-61')}
-            >
-              2D (61)
-            </Button>
-          </div>
+            <div className="flex h-9 items-center rounded-lg border border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-background)] p-1">
+              <Button
+                size="sm"
+                variant={liveViewMode === '3d' ? 'secondary' : 'ghost'}
+                className={`h-7 rounded-[6px] px-2.5 text-xs ${
+                  liveViewMode === '3d'
+                    ? 'border-transparent bg-[var(--noteloo-panel)] text-[var(--noteloo-text-primary)]'
+                    : ''
+                }`}
+                onClick={() => setLiveViewMode('3d')}
+              >
+                3D Stage
+              </Button>
+              <Button
+                size="sm"
+                variant={liveViewMode === '2d-88' ? 'secondary' : 'ghost'}
+                className={`h-7 rounded-[6px] px-2.5 text-xs ${
+                  liveViewMode === '2d-88'
+                    ? 'border-transparent bg-[var(--noteloo-panel)] text-[var(--noteloo-text-primary)]'
+                    : ''
+                }`}
+                onClick={() => setLiveViewMode('2d-88')}
+              >
+                2D (88)
+              </Button>
+              <Button
+                size="sm"
+                variant={liveViewMode === '2d-61' ? 'secondary' : 'ghost'}
+                className={`h-7 rounded-[6px] px-2.5 text-xs ${
+                  liveViewMode === '2d-61'
+                    ? 'border-transparent bg-[var(--noteloo-panel)] text-[var(--noteloo-text-primary)]'
+                    : ''
+                }`}
+                onClick={() => setLiveViewMode('2d-61')}
+              >
+                2D (61)
+              </Button>
+            </div>
 
           {liveViewMode === '3d' ? (
             <Select
               value={pianoModel}
               onValueChange={(v) => setPianoModel(v as PianoModelType)}
             >
-              <SelectTrigger className="w-36">
+              <SelectTrigger className="h-9 w-36 border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-background)] text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -795,8 +804,10 @@ export function LivePage(): React.JSX.Element {
             </Select>
           ) : (
             <>
-              <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1">
-                <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Key Height</span>
+              <div className="flex h-9 items-center gap-2 rounded-lg border border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-background)] px-2.5">
+                <span className="whitespace-nowrap text-xs text-[var(--noteloo-text-secondary)]">
+                  Key Height
+                </span>
                 <Slider
                   aria-label="2D Key Height"
                   className="w-24"
@@ -806,8 +817,11 @@ export function LivePage(): React.JSX.Element {
                   step={0.05}
                   onValueChange={([v]) => v !== undefined && setKeyHeight2D(v)}
                 />
-                <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
-                  {keyHeight2D.toFixed(2)}x
+                <span
+                  style={{ fontVariantNumeric: 'tabular-nums lining-nums' }}
+                  className="w-9 text-right font-mono text-[11px] text-[var(--noteloo-text-primary)]"
+                >
+                  {keyHeight2D.toFixed(2)}×
                 </span>
               </div>
 
@@ -816,10 +830,10 @@ export function LivePage(): React.JSX.Element {
                   <Button
                     size="sm"
                     variant="outline"
-                    className="h-8 gap-1.5 px-2.5 text-xs"
+                    className="h-9 gap-1.5 border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-background)] px-2.5 text-xs"
                     aria-label="2D Background Settings"
                   >
-                    <ImageIcon className="h-3.5 w-3.5 text-[#22D3EE]" />
+                    <ImageIcon className="h-3.5 w-3.5 text-[var(--noteloo-text-secondary)]" />
                     2D BG
                   </Button>
                 </PopoverTrigger>
@@ -848,8 +862,10 @@ export function LivePage(): React.JSX.Element {
             </>
           )}
 
-          <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1.5">
-            <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Highlight Keys</span>
+          <div className="flex h-9 items-center gap-2 rounded-lg border border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-background)] px-2.5">
+            <span className="whitespace-nowrap text-xs text-[var(--noteloo-text-secondary)]">
+              Highlight Keys
+            </span>
             <Switch
               aria-label="Highlight Pressed Keys"
               checked={liveViewMode === '3d' ? highlightKeys3D : highlightKeys2D}
@@ -880,66 +896,30 @@ export function LivePage(): React.JSX.Element {
 
           <Button
             size="sm"
-            variant={connected ? 'secondary' : 'default'}
+            variant="secondary"
             onClick={() => void handleConnectMidi()}
-            className="gap-1.5"
+            className="h-9 gap-1.5 border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-panel)] px-3 text-xs font-medium text-[var(--noteloo-text-primary)] hover:bg-[var(--noteloo-panel-hover)]"
           >
-            <Usb className="h-3.5 w-3.5" />
+            <Usb
+              aria-hidden="true"
+              className={`h-3.5 w-3.5 ${
+                connected
+                  ? 'text-[var(--noteloo-primary)]'
+                  : 'text-[var(--noteloo-text-secondary)]'
+              }`}
+            />
             {connected ? 'Refresh MIDI' : 'Connect MIDI Keyboard'}
           </Button>
 
-          {!isRecording ? (
-            <Button
-              size="sm"
-              variant="cyan"
-              onClick={handleStartRecording}
-              className="gap-1.5"
-            >
-              <Circle className="h-3.5 w-3.5 fill-current" />
-              Record Take
-            </Button>
-          ) : (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Badge
-                variant="destructive"
-                className="font-mono text-[10px]"
-                title="Press Space to discard and immediately start a fresh recording"
-              >
-                REC {Math.floor(recordingElapsedSec / 60)}:
-                {String(Math.floor(recordingElapsedSec % 60)).padStart(2, '0')} •{' '}
-                {recordedNoteCount} notes • Space: Restart
-              </Badge>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => handleStopRecording('save')}
-                className="gap-1.5 border border-[#22D3EE]/40 text-[#22D3EE] hover:bg-[#22D3EE]/10"
-                title="Stop recording and save to Live Saved Recordings"
-              >
-                <Save className="h-3.5 w-3.5" />
-                Stop &amp; Save
-              </Button>
-              <Button
-                size="sm"
-                variant="default"
-                onClick={() => handleStopRecording('studio')}
-                className="gap-1.5"
-                title="Stop recording, save it, and open immediately in 3D Studio"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Stop &amp; Open in Studio
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                onClick={handleDiscardRecording}
-                title="Discard current recording"
-                className="text-[#A1A1AA] hover:text-[#EF4444]"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-          )}
+          <LiveRecordingTransport
+            isRecording={isRecording}
+            elapsedSec={recordingElapsedSec}
+            recordedNoteCount={recordedNoteCount}
+            onStartRecording={handleStartRecording}
+            onStopAndSave={() => handleStopRecording('save')}
+            onStopAndOpenInStudio={() => handleStopRecording('studio')}
+            onDiscard={handleDiscardRecording}
+          />
         </div>
         )}
       </div>

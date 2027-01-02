@@ -1,0 +1,190 @@
+/* Studio Take Ledger — container-aware layout, typography, optical alignment, and micro-motion */
+
+.noteloo-recordings-root {
+  background-color: var(--noteloo-background);
+  color: var(--noteloo-text-primary);
+}
+
+.noteloo-recordings-heading {
+  text-wrap: balance;
+}
+
+.noteloo-recordings-prose {
+  text-wrap: pretty;
+}
+
+.noteloo-tabular {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Container-aware ledger so 1024px+sidebar, 1280px, 1440px, mobile, and 200% zoom never clip */
+.noteloo-ledger-container {
+  container-name: noteloo-ledger;
+  container-type: inline-size;
+}
+
+.noteloo-ledger-header {
+  display: none;
+}
+
+.noteloo-ledger-desktop-cell {
+  display: none;
+}
+
+.noteloo-ledger-compact-only {
+  display: inline;
+}
+
+.noteloo-ledger-row-grid {
+  display: block;
+}
+
+.noteloo-ledger-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.noteloo-ledger-roll-cell {
+  margin-top: 0.75rem;
+}
+
+.noteloo-ledger-actions-cell {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.noteloo-ledger-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+@container noteloo-ledger (min-width: 930px) {
+  .noteloo-ledger-header {
+    display: grid;
+    grid-template-columns: 40px minmax(190px, 2.25fr) minmax(112px, 0.85fr) 68px 52px 98px 280px;
+    align-items: center;
+    column-gap: 14px;
+  }
+
+  .noteloo-ledger-row-grid,
+  .noteloo-ledger-skeleton-row {
+    display: grid;
+    grid-template-columns: 40px minmax(190px, 2.25fr) minmax(112px, 0.85fr) 68px 52px 98px 280px;
+    align-items: center;
+    column-gap: 14px;
+  }
+
+  .noteloo-ledger-lead {
+    display: contents;
+  }
+
+  .noteloo-ledger-desktop-cell {
+    display: block;
+  }
+
+  .noteloo-ledger-compact-only {
+    display: none;
+  }
+
+  .noteloo-ledger-roll-cell {
+    margin-top: 0;
+  }
+
+  .noteloo-ledger-actions-cell {
+    margin-top: 0;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: 0.375rem;
+  }
+
+  .noteloo-ledger-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* Tactile press feedback + GPU-friendly transitions (never transition: all) */
+.noteloo-press {
+  transition-property: background-color, border-color, color, transform, opacity;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.noteloo-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Optical centering for play triangles (visual center sits ~1px right of geometric center) */
+.noteloo-play-optical {
+  transform: translateX(1px);
+}
+
+/* Extend hit target subtly on compact icon controls without disturbing visual rhythm */
+.noteloo-hit-target {
+  position: relative;
+}
+
+.noteloo-hit-target::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+}
+
+/* Whisper-quiet ledger row hover & active auditioning surface */
+.noteloo-take-row {
+  transition-property: background-color;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.noteloo-take-row:hover {
+  background-color: rgb(var(--noteloo-panel-rgb) / 0.42);
+}
+
+.noteloo-take-row[data-playing='true'] {
+  background-color: rgb(var(--noteloo-primary-rgb) / 0.065);
+}
+
+/* Calm horizontal shimmer for loading rows (no pulsing status dots) */
+@keyframes noteloo-ledger-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.noteloo-shimmer-bar {
+  background: linear-gradient(
+    90deg,
+    rgb(var(--noteloo-panel-rgb) / 0.55) 25%,
+    rgb(var(--noteloo-panel-hover-rgb) / 0.85) 50%,
+    rgb(var(--noteloo-panel-rgb) / 0.55) 75%
+  );
+  background-size: 200% 100%;
+  animation: noteloo-ledger-shimmer 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .noteloo-press,
+  .noteloo-take-row {
+    transition-duration: 0.01ms;
+  }
+
+  .noteloo-press:active:not(:disabled) {
+    transform: none;
+  }
+
+  .noteloo-shimmer-bar {
+    animation: none;
+    background: rgb(var(--noteloo-panel-rgb) / 0.65);
+  }
+}

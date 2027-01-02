@@ -1,0 +1,165 @@
+/* Live Stage Recording Transport — machined hardware rail, concentric radii, zero-jitter counters */
+
+.noteloo-transport-shell {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 2.25rem;
+  padding: 0.1875rem;
+  border-radius: 0.625rem;
+  border: 1px solid rgb(var(--noteloo-error-rgb) / 0.32);
+  background-color: var(--noteloo-background);
+}
+
+.noteloo-transport-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0 0.5rem 0 0.5625rem;
+  min-height: 1.75rem;
+}
+
+.noteloo-transport-divider {
+  width: 1px;
+  height: 0.875rem;
+  flex-shrink: 0;
+  background-color: rgb(var(--noteloo-border-rgb) / 0.85);
+}
+
+.noteloo-transport-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.125rem;
+  padding: 0 0.3125rem;
+  border-radius: 0.25rem;
+  border: 1px solid rgb(var(--noteloo-border-rgb) / 0.95);
+  background-color: var(--noteloo-elevated);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.625rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--noteloo-text-secondary);
+}
+
+.noteloo-transport-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  border-radius: 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition-property: background-color, border-color, color, transform, opacity;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.noteloo-transport-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.noteloo-transport-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--noteloo-primary);
+}
+
+/* Tactile studio record trigger (idle state) */
+.noteloo-record-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4375rem;
+  height: 2.25rem;
+  padding: 0 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid rgb(var(--noteloo-border-rgb) / 0.9);
+  background-color: var(--noteloo-panel);
+  color: var(--noteloo-text-primary);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition-property: background-color, border-color, color, transform;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.noteloo-record-trigger:hover {
+  border-color: rgb(var(--noteloo-error-rgb) / 0.48);
+  background-color: rgb(var(--noteloo-error-rgb) / 0.1);
+}
+
+.noteloo-record-trigger:active {
+  transform: scale(0.97);
+}
+
+.noteloo-record-trigger:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--noteloo-primary);
+}
+
+/* Secondary studio finish action: calm neutral elevated surface */
+.noteloo-transport-save {
+  padding: 0 0.625rem;
+  border: 1px solid rgb(var(--noteloo-border-rgb) / 0.85);
+  background-color: var(--noteloo-panel);
+  color: var(--noteloo-text-primary);
+}
+
+.noteloo-transport-save:hover {
+  border-color: rgb(var(--noteloo-border-hover-rgb) / 0.95);
+  background-color: var(--noteloo-panel-hover);
+}
+
+/* Primary studio finish action: high-contrast monochrome ivory-on-obsidian (WCAG AAA across all 18 themes) */
+.noteloo-transport-primary {
+  padding: 0 0.6875rem;
+  border: 1px solid transparent;
+  background-color: var(--noteloo-text-primary);
+  color: var(--noteloo-background);
+  font-weight: 600;
+}
+
+.noteloo-transport-primary:hover {
+  opacity: 0.9;
+}
+
+/* Quiet destructive discard trigger separated by hairline */
+.noteloo-transport-discard {
+  position: relative;
+  width: 1.75rem;
+  padding: 0;
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--noteloo-text-muted);
+}
+
+.noteloo-transport-discard::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+
+.noteloo-transport-discard:hover {
+  background-color: rgb(var(--noteloo-error-rgb) / 0.14);
+  color: var(--noteloo-error);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .noteloo-transport-btn,
+  .noteloo-record-trigger {
+    transition-duration: 0.01ms;
+  }
+
+  .noteloo-transport-btn:active:not(:disabled),
+  .noteloo-record-trigger:active {
+    transform: none;
+  }
+}
