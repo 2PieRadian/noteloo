@@ -85,16 +85,20 @@ function PanelHeader({
   badge?: string;
 }): React.JSX.Element {
   return (
-    <div className="space-y-0.5">
+    <div className="space-y-1">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="font-display text-sm font-semibold text-[#F4F4F5]">{title}</h3>
+        <h3 className="font-display text-[14px] font-semibold tracking-[-0.015em] text-[var(--noteloo-text-primary)]">
+          {title}
+        </h3>
         {badge && (
-          <span className="shrink-0 rounded bg-[#23232D] px-1.5 py-0.5 text-[10px] font-medium text-[#22D3EE]">
+          <span className="shrink-0 rounded bg-[var(--noteloo-panel)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--noteloo-text-secondary)]">
             {badge}
           </span>
         )}
       </div>
-      <p className="text-[11px] leading-snug text-[#A1A1AA]">{description}</p>
+      <p className="text-[11.5px] leading-[1.45] text-[var(--noteloo-text-secondary)]">
+        {description}
+      </p>
     </div>
   );
 }
@@ -168,54 +172,55 @@ export function StudioRightPanel(): React.JSX.Element {
     <TooltipProvider delayDuration={180} skipDelayDuration={300}>
       <aside
         aria-label="Scene Properties Inspector"
-        className="flex h-full w-80 shrink-0 flex-col border-l border-[#292933] bg-[#121216] noteloo-interactive"
+        className="flex h-full w-80 shrink-0 flex-col border-l border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-elevated)] noteloo-interactive"
       >
-        {/* Top 5-Tab Bar */}
-        <div className="border-b border-[#292933] px-2.5 py-2">
-          <div
-            role="tablist"
-            aria-label="Inspector categories"
-            className="grid grid-cols-5 gap-1 rounded-lg border border-[#262631] bg-[#0B0B0F] p-1"
-          >
-            {TAB_ITEMS.map((t, idx) => {
-              const Icon = t.icon;
-              const isSelected = selection.kind === t.kind;
-              return (
-                <Tooltip key={t.kind}>
-                  <TooltipTrigger asChild>
-                    <button
-                      ref={(el) => {
-                        tabRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="tab"
-                      aria-selected={isSelected}
-                      tabIndex={
-                        isSelected || (selection.kind === 'effect' && idx === 0) ? 0 : -1
-                      }
-                      onClick={() => setSelection({ kind: t.kind })}
-                      onKeyDown={(e) => handleMainTabKeyDown(e, idx)}
-                      className={cn(
-                        'flex flex-col items-center justify-center gap-0.5 rounded-md px-1 py-1.5 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B5CF6]',
-                        isSelected
-                          ? 'bg-[#8B5CF6] text-white shadow-sm'
-                          : 'text-[#A1A1AA] hover:bg-[#1C1C24] hover:text-[#F4F4F5]',
-                      )}
-                    >
-                      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t.label}</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent
-                    side="bottom"
-                    className="max-w-[220px] whitespace-normal text-[11px] leading-relaxed"
+        {/* Top 5-Tab Underline Bar */}
+        <div
+          role="tablist"
+          aria-label="Inspector categories"
+          className="noteloo-studio-panel-tabs grid-cols-5"
+        >
+          {TAB_ITEMS.map((t, idx) => {
+            const Icon = t.icon;
+            const isSelected = selection.kind === t.kind;
+            return (
+              <Tooltip key={t.kind}>
+                <TooltipTrigger asChild>
+                  <button
+                    ref={(el) => {
+                      tabRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    tabIndex={
+                      isSelected || (selection.kind === 'effect' && idx === 0) ? 0 : -1
+                    }
+                    onClick={() => setSelection({ kind: t.kind })}
+                    onKeyDown={(e) => handleMainTabKeyDown(e, idx)}
+                    className="noteloo-studio-panel-tab flex-col gap-0.5 px-1 py-2 text-[10.5px] font-medium"
                   >
-                    {t.tooltip}
-                  </TooltipContent>
-                </Tooltip>
-              );
-            })}
-          </div>
+                    <Icon
+                      className={cn(
+                        'h-3.5 w-3.5 transition-colors',
+                        isSelected
+                          ? 'text-[var(--noteloo-primary)]'
+                          : 'text-[var(--noteloo-text-muted)]',
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span>{t.label}</span>
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent
+                  side="bottom"
+                  className="max-w-[220px] whitespace-normal text-[11px] leading-relaxed"
+                >
+                  {t.tooltip}
+                </TooltipContent>
+              </Tooltip>
+            );
+          })}
         </div>
 
         <ScrollArea viewportRef={scrollViewportRef} className="flex-1" viewportClassName="px-3 py-3">

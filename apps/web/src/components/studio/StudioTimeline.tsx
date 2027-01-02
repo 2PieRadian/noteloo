@@ -539,9 +539,9 @@ export function StudioTimeline({
   const keyframesEnabled = project.scene.keyframesEnabled ?? true;
 
   return (
-    <div className="flex select-none flex-col border-t border-[#292933] bg-[#121216] noteloo-interactive">
+    <div className="flex select-none flex-col border-t border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-elevated)] noteloo-interactive">
       {/* Timeline Transport Header */}
-      <div className="flex flex-col gap-2 border-b border-[#292933] bg-[#121216] px-3 py-2">
+      <div className="flex flex-col gap-2 border-b border-[rgb(var(--noteloo-border-rgb)/0.7)] bg-[var(--noteloo-elevated)] px-3 py-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Left: Drawer Toggle + Transport Controls + Timecode */}
           <div className="flex flex-wrap items-center gap-2">
@@ -550,75 +550,84 @@ export function StudioTimeline({
               variant="ghost"
               onClick={() => togglePanel('bottom')}
               aria-label="Toggle timeline panel"
+              className="noteloo-studio-press h-8 w-8 text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]"
             >
               {bottomPanelOpen ? (
-                <ChevronDown className="h-4 w-4" />
+                <ChevronDown aria-hidden="true" className="h-4 w-4" />
               ) : (
-                <ChevronUp className="h-4 w-4" />
+                <ChevronUp aria-hidden="true" className="h-4 w-4" />
               )}
             </Button>
 
-            <div className="flex items-center gap-1 rounded-full border border-[#292933] bg-[#0B0B0F] p-0.5">
+            <div className="flex items-center gap-0.5 rounded-lg border border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-background)] p-0.5">
               <Button
                 size="icon-sm"
                 variant="ghost"
-                className="h-7 w-7 rounded-full"
+                className="noteloo-studio-press h-7 w-7 rounded-[6px] text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]"
                 onClick={handleStop}
                 aria-label="Stop"
               >
-                <Square className="h-3 w-3" />
+                <Square aria-hidden="true" className="h-3 w-3 fill-current" />
               </Button>
               <Button
                 size="sm"
                 variant="default"
-                className="h-7 rounded-full px-3.5 gap-1.5 text-xs"
+                className="noteloo-studio-press noteloo-studio-cta h-7 gap-1.5 rounded-[6px] border-0 px-3 text-xs shadow-none"
                 onClick={() => void handleTogglePlay()}
               >
                 {isPlaying ? (
                   <>
-                    <Pause className="h-3.5 w-3.5" />
+                    <Pause aria-hidden="true" className="h-3 w-3 fill-current" />
                     Pause
                   </>
                 ) : (
                   <>
-                    <Play className="h-3.5 w-3.5" />
+                    <Play aria-hidden="true" className="h-3 w-3 translate-x-[0.5px] fill-current" />
                     Play
                   </>
                 )}
               </Button>
             </div>
 
-            <div className="flex items-center gap-1 rounded-md border border-[#292933] bg-[#0B0B0F] px-2.5 py-1 font-mono text-xs tabular-nums">
-              <span ref={timecodeElRef} className="font-semibold text-[#E4E4E7]">
+            <div className="noteloo-studio-tabular flex h-8 items-center gap-1 rounded-lg border border-[rgb(var(--noteloo-border-rgb)/0.8)] bg-[var(--noteloo-background)] px-2.5 font-mono text-xs">
+              <span ref={timecodeElRef} className="font-medium text-[var(--noteloo-text-primary)]">
                 {formatTimecode(initialClamped)}
               </span>
-              <span className="text-[#52525B]">/</span>
-              <span className="text-[#A1A1AA]">{formatTimecode(duration)}</span>
+              <span aria-hidden="true" className="text-[var(--noteloo-text-muted)]">
+                /
+              </span>
+              <span className="text-[var(--noteloo-text-secondary)]">
+                {formatTimecode(duration)}
+              </span>
             </div>
 
             <PianoLoadingStatus preset={project.scene.audio.preset} />
           </div>
 
           {/* Right: Playback Tempo, Time Signature, Speed & Metronome */}
-          <div className="flex items-center gap-1 rounded-md border border-[#292933] bg-[#0B0B0F] p-0.5">
+          <div className="flex h-8 items-center gap-1 rounded-lg border border-[rgb(var(--noteloo-border-rgb)/0.8)] bg-[var(--noteloo-background)] p-0.5">
             <Popover open={tempoOpen} onOpenChange={setTempoOpen}>
               <PopoverTrigger asChild>
                 <Button
                   size="sm"
-                  variant={Math.abs(playbackRate - 1) > 0.005 ? 'cyan' : 'ghost'}
-                  className="h-6 px-2 gap-1 font-mono text-[11px]"
+                  variant="ghost"
+                  className={`noteloo-studio-press noteloo-studio-tabular h-7 gap-1.5 rounded-[6px] px-2 font-mono text-[11px] ${
+                    Math.abs(playbackRate - 1) > 0.005
+                      ? 'noteloo-studio-toggle-on'
+                      : 'text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]'
+                  }`}
                   title={`Tempo: ${effectiveBpmDisplay} BPM (MIDI base: ${midiBaseBpmDisplay} BPM · ${timeSignatureLabel})`}
                 >
-                  <Gauge className="h-3 w-3" />
+                  <Gauge aria-hidden="true" className="h-3 w-3" />
                   {effectiveBpmDisplay} BPM
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-64 space-y-3 p-3 noteloo-interactive">
                 <div className="flex items-center justify-between">
-                  <span className="font-display text-xs font-semibold text-[#E4E4E7]">
+                  <span className="font-display text-xs font-semibold text-[var(--noteloo-text-primary)]">
                     Tempo (BPM)
                   </span>
-                  <span className="font-mono text-[10px] text-[#A1A1AA]">
+                  <span className="noteloo-studio-tabular font-mono text-[11px] text-[var(--noteloo-text-muted)]">
                     MIDI {midiBaseBpmDisplay} · {timeSignatureLabel}
                   </span>
                 </div>
@@ -631,7 +640,7 @@ export function StudioTimeline({
                     aria-label="Decrease tempo by 5 BPM"
                     title="-5 BPM"
                   >
-                    <Minus className="h-3 w-3" />
+                    <Minus aria-hidden="true" className="h-3 w-3" />
                   </Button>
                   <Input
                     type="number"
@@ -664,7 +673,7 @@ export function StudioTimeline({
                         setTempoOpen(false);
                       }
                     }}
-                    className="h-7 flex-1 select-text text-center font-mono text-xs"
+                    className="noteloo-studio-tabular h-7 flex-1 select-text text-center font-mono text-xs"
                   />
                   <Button
                     size="icon-sm"
@@ -673,7 +682,7 @@ export function StudioTimeline({
                     aria-label="Increase tempo by 5 BPM"
                     title="+5 BPM"
                   >
-                    <Plus className="h-3 w-3" />
+                    <Plus aria-hidden="true" className="h-3 w-3" />
                   </Button>
                 </div>
 
@@ -690,16 +699,16 @@ export function StudioTimeline({
                   aria-label="Tempo BPM slider"
                 />
 
-                <div className="flex items-center justify-between text-[10px] text-[#A1A1AA]">
+                <div className="noteloo-studio-tabular flex items-center justify-between text-[11px] text-[var(--noteloo-text-muted)]">
                   <span className="font-mono">{minBpm} BPM</span>
                   <Button
                     size="sm"
                     variant="ghost"
-                    className="h-6 px-2 gap-1 text-[10px]"
+                    className="h-6 gap-1 px-2 text-[11px]"
                     disabled={Math.abs(playbackRate - 1) <= 0.005}
                     onClick={() => applyPlaybackRate(1)}
                   >
-                    <RotateCcw className="h-2.5 w-2.5" />
+                    <RotateCcw aria-hidden="true" className="h-2.5 w-2.5" />
                     Reset ({midiBaseBpmDisplay})
                   </Button>
                   <span className="font-mono">{maxBpm} BPM</span>
@@ -707,10 +716,10 @@ export function StudioTimeline({
               </PopoverContent>
             </Popover>
 
-            <span className="h-3.5 w-px bg-[#292933]" aria-hidden="true" />
+            <span className="noteloo-studio-sep" aria-hidden="true" />
 
             <span
-              className="inline-flex h-6 items-center px-2 font-mono text-[11px] text-[#A1A1AA]"
+              className="noteloo-studio-tabular inline-flex h-7 items-center px-2 font-mono text-[11px] text-[var(--noteloo-text-secondary)]"
               title={
                 project.midi
                   ? `MIDI Time Signature at playhead: ${timeSignatureLabel}`
@@ -720,32 +729,39 @@ export function StudioTimeline({
               {timeSignatureLabel}
             </span>
 
-            <span className="h-3.5 w-px bg-[#292933]" aria-hidden="true" />
+            <span className="noteloo-studio-sep" aria-hidden="true" />
 
             <Select
               value={String(playbackRate)}
               onValueChange={(v) => applyPlaybackRate(Number(v))}
             >
-              <SelectTrigger className="h-6 w-[66px] border-0 bg-transparent px-1.5 font-mono text-[11px] shadow-none hover:bg-[#1C1C23]">
-                <span>{Number(playbackRate.toFixed(2))}x</span>
+              <SelectTrigger
+                aria-label="Playback speed"
+                className="noteloo-studio-tabular h-7 w-[64px] rounded-[6px] border-0 bg-transparent px-1.5 font-mono text-[11px] shadow-none hover:bg-[var(--noteloo-panel)]"
+              >
+                <span>{Number(playbackRate.toFixed(2))}×</span>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="0.25">0.25x</SelectItem>
-                <SelectItem value="0.5">0.5x</SelectItem>
-                <SelectItem value="0.75">0.75x</SelectItem>
-                <SelectItem value="1">1.0x</SelectItem>
-                <SelectItem value="1.25">1.25x</SelectItem>
-                <SelectItem value="1.5">1.5x</SelectItem>
-                <SelectItem value="2">2.0x</SelectItem>
+                <SelectItem value="0.25">0.25×</SelectItem>
+                <SelectItem value="0.5">0.5×</SelectItem>
+                <SelectItem value="0.75">0.75×</SelectItem>
+                <SelectItem value="1">1.0×</SelectItem>
+                <SelectItem value="1.25">1.25×</SelectItem>
+                <SelectItem value="1.5">1.5×</SelectItem>
+                <SelectItem value="2">2.0×</SelectItem>
               </SelectContent>
             </Select>
 
-            <span className="h-3.5 w-px bg-[#292933]" aria-hidden="true" />
+            <span className="noteloo-studio-sep" aria-hidden="true" />
 
             <Button
               size="sm"
-              variant={metronomeEnabled ? 'cyan' : 'ghost'}
-              className="h-6 px-2 gap-1 text-[11px]"
+              variant="ghost"
+              className={`noteloo-studio-press h-7 gap-1.5 rounded-[6px] px-2 text-[11px] ${
+                metronomeEnabled
+                  ? 'noteloo-studio-toggle-on'
+                  : 'text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]'
+              }`}
               onClick={() => {
                 void audioEngine.ensureStarted(project.scene.audio);
                 toggleMetronome();
@@ -769,7 +785,7 @@ export function StudioTimeline({
         >
           {hoverPreview && (
             <div
-              className="pointer-events-none absolute -top-7 z-20 -translate-x-1/2 rounded border border-[#292933] bg-[#09090B]/95 px-1.5 py-0.5 font-mono text-[10px] text-[#E4E4E7] shadow-md"
+              className="noteloo-studio-tabular pointer-events-none absolute -top-7 z-20 -translate-x-1/2 rounded-md border border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-background)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--noteloo-text-primary)] shadow-md"
               style={{ left: `${hoverPreview.pct}%` }}
             >
               {formatTimecode(hoverPreview.sec)}
@@ -777,16 +793,16 @@ export function StudioTimeline({
           )}
           {(project.loopEnabled || isCustomLoopRange) && (
             <div
-              className="pointer-events-none absolute top-1/2 z-10 h-2 -translate-y-1/2 rounded-full transition-colors"
+              className="pointer-events-none absolute top-1/2 z-10 h-1.5 -translate-y-1/2 rounded-full transition-colors"
               style={{
                 left: `calc(${loopStartPct}% + ${(0.5 - loopStartPct / 100) * 14}px)`,
                 right: `calc(${100 - loopEndPct}% - ${(0.5 - loopEndPct / 100) * 14}px)`,
                 minWidth: '2px',
                 backgroundColor: project.loopEnabled
-                  ? 'rgba(34, 211, 238, 0.3)'
-                  : 'rgba(34, 211, 238, 0.12)',
-                borderLeft: '2px solid #22D3EE',
-                borderRight: '2px solid #22D3EE',
+                  ? 'rgb(var(--noteloo-primary-rgb) / 0.28)'
+                  : 'rgb(var(--noteloo-primary-rgb) / 0.1)',
+                borderLeft: '2px solid var(--noteloo-primary)',
+                borderRight: '2px solid var(--noteloo-primary)',
               }}
             />
           )}
@@ -836,7 +852,7 @@ export function StudioTimeline({
       {/* Expandable Functional Timeline (Ruler + Zoom, A-B Loop, Camera Keyframes) */}
       {bottomPanelOpen && (
         <div
-          className={`noteloo-timeline-scroll max-h-44 overflow-y-auto bg-[#09090B] ${
+          className={`noteloo-timeline-scroll max-h-44 overflow-y-auto bg-[var(--noteloo-background)] ${
             timelineZoom > 1 ? 'overflow-x-auto' : 'overflow-x-hidden'
           }`}
         >
@@ -845,17 +861,17 @@ export function StudioTimeline({
             style={{ width: `${Math.max(100, timelineZoom * 100)}%` }}
           >
             {/* Sticky Time Ruler + Zoom */}
-            <div className="sticky top-0 z-30 flex h-9 items-center border-b border-[#292933] bg-[#0D0D12]">
-              <div className="sticky left-0 z-50 flex h-full w-72 shrink-0 items-center justify-between gap-2 border-r border-[#292933] bg-[#101016] px-2.5">
+            <div className="sticky top-0 z-30 flex h-9 items-center border-b border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-background)]">
+              <div className="sticky left-0 z-50 flex h-full w-72 shrink-0 items-center justify-between gap-2 border-r border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-elevated)] px-2.5">
                 <div className="flex items-center gap-2">
-                  <span className="font-display text-[11px] font-semibold tracking-tight text-[#E4E4E7]">
+                  <span className="font-display text-[11.5px] font-semibold tracking-[-0.01em] text-[var(--noteloo-text-primary)]">
                     Timeline
                   </span>
-                  <span className="font-mono text-[10px] tabular-nums text-[#71717A]">
+                  <span className="noteloo-studio-tabular font-mono text-[10.5px] text-[var(--noteloo-text-muted)]">
                     {formatTimecode(duration)}
                   </span>
                 </div>
-                <div className="flex items-center gap-0.5 rounded border border-[#292933] bg-[#0B0B0F] px-0.5 py-0.5">
+                <div className="flex items-center gap-0.5 rounded-md border border-[rgb(var(--noteloo-border-rgb)/0.8)] bg-[var(--noteloo-background)] p-0.5">
                   <Button
                     size="icon-sm"
                     variant="ghost"
@@ -863,9 +879,9 @@ export function StudioTimeline({
                     onClick={() => setTimelineZoom(timelineZoom - 0.25)}
                     aria-label="Zoom out timeline"
                   >
-                    <ZoomOut className="h-3 w-3" />
+                    <ZoomOut aria-hidden="true" className="h-3 w-3" />
                   </Button>
-                  <span className="w-9 text-center font-mono text-[10px] tabular-nums text-[#A1A1AA]">
+                  <span className="noteloo-studio-tabular w-9 text-center font-mono text-[10.5px] text-[var(--noteloo-text-secondary)]">
                     {Math.round(timelineZoom * 100)}%
                   </span>
                   <Button
@@ -875,11 +891,11 @@ export function StudioTimeline({
                     onClick={() => setTimelineZoom(timelineZoom + 0.25)}
                     aria-label="Zoom in timeline"
                   >
-                    <ZoomIn className="h-3 w-3" />
+                    <ZoomIn aria-hidden="true" className="h-3 w-3" />
                   </Button>
                 </div>
               </div>
-              <div className="h-full min-w-0 flex-1 bg-[#0A0A0F] px-3">
+              <div className="h-full min-w-0 flex-1 bg-[var(--noteloo-background)] px-3">
                 <div
                   ref={rulerTrackRef}
                   onClick={handleRulerClick}
@@ -897,13 +913,15 @@ export function StudioTimeline({
                       <React.Fragment key={tick.sec}>
                         <div
                           className={`pointer-events-none absolute bottom-0 w-px ${
-                            tick.major ? 'h-2.5 bg-[#3F3F4E]' : 'h-1.5 bg-[#272732]'
+                            tick.major
+                              ? 'h-2.5 bg-[rgb(var(--noteloo-border-hover-rgb)/0.95)]'
+                              : 'h-1.5 bg-[rgb(var(--noteloo-border-rgb)/0.6)]'
                           }`}
                           style={{ left: `${tick.pct}%` }}
                         />
                         {tick.major && tick.label && (
                           <span
-                            className={`pointer-events-none absolute top-2 font-mono text-[10px] tabular-nums text-[#A1A1AA] ${alignClass}`}
+                            className={`noteloo-studio-tabular pointer-events-none absolute top-2 font-mono text-[10px] text-[var(--noteloo-text-muted)] ${alignClass}`}
                             style={{ left: `${tick.pct}%` }}
                           >
                             {tick.label}
@@ -926,19 +944,19 @@ export function StudioTimeline({
                     .map((t) => (
                       <div
                         key={t.sec}
-                        className="absolute inset-y-0 w-px bg-[#292933]/40"
+                        className="absolute inset-y-0 w-px bg-[rgb(var(--noteloo-border-rgb)/0.45)]"
                         style={{ left: `${t.pct}%` }}
                       />
                     ))}
                   {(project.loopEnabled || isCustomLoopRange) && (
                     <div
-                      className="absolute inset-y-0 border-x border-[#22D3EE]/30"
+                      className="absolute inset-y-0 border-x border-[rgb(var(--noteloo-primary-rgb)/0.25)]"
                       style={{
                         left: `${loopStartPct}%`,
                         width: `${Math.max(0.5, loopEndPct - loopStartPct)}%`,
                         backgroundColor: project.loopEnabled
-                          ? 'rgba(34, 211, 238, 0.06)'
-                          : 'rgba(34, 211, 238, 0.025)',
+                          ? 'rgb(var(--noteloo-primary-rgb) / 0.06)'
+                          : 'rgb(var(--noteloo-primary-rgb) / 0.025)',
                       }}
                     />
                   )}
@@ -946,24 +964,28 @@ export function StudioTimeline({
               </div>
 
               {/* Row 1: A-B Loop (All Loop Controls + Draggable A/B Handles) */}
-              <div className="flex h-9 items-center border-b border-[#292933]/70 bg-[#0B0B10]/80">
-                <div className="sticky left-0 z-40 flex h-full w-72 shrink-0 items-center justify-between gap-1 border-r border-[#292933] bg-[#121218] px-2.5">
+              <div className="flex h-9 items-center border-b border-[rgb(var(--noteloo-border-rgb)/0.6)] bg-[var(--noteloo-background)]">
+                <div className="sticky left-0 z-40 flex h-full w-72 shrink-0 items-center justify-between gap-1 border-r border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-elevated)] px-2.5">
                   <div className="flex items-center gap-0.5">
                     <Button
                       size="sm"
-                      variant={project.loopEnabled ? 'cyan' : 'ghost'}
-                      className="h-6 px-2 gap-1 text-[11px]"
+                      variant="ghost"
+                      className={`noteloo-studio-press h-6 gap-1 px-2 text-[11px] ${
+                        project.loopEnabled
+                          ? 'noteloo-studio-toggle-on'
+                          : 'text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]'
+                      }`}
                       onClick={() => setLoop(!project.loopEnabled)}
                       title="Toggle A-B loop playback (L)"
                       aria-pressed={project.loopEnabled}
                     >
-                      <Repeat className="h-3 w-3" />
+                      <Repeat aria-hidden="true" className="h-3 w-3" />
                       {isCustomLoopRange ? 'A-B' : 'Loop'}
                     </Button>
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-6 px-1.5 font-mono text-[10px] text-[#22D3EE] hover:text-[#22D3EE]"
+                      className="noteloo-studio-press h-6 px-1.5 font-mono text-[11px] text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]"
                       onClick={handleSetLoopA}
                       title="Set Loop Start (A) at playhead ([)"
                     >
@@ -972,7 +994,7 @@ export function StudioTimeline({
                     <Button
                       size="sm"
                       variant="ghost"
-                      className="h-6 px-1.5 font-mono text-[10px] text-[#22D3EE] hover:text-[#22D3EE]"
+                      className="noteloo-studio-press h-6 px-1.5 font-mono text-[11px] text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]"
                       onClick={handleSetLoopB}
                       title="Set Loop End (B) at playhead (])"
                     >
@@ -985,7 +1007,7 @@ export function StudioTimeline({
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="h-6 px-1.5 font-mono text-[10px] tabular-nums text-[#A1A1AA] hover:text-[#E4E4E7]"
+                        className="noteloo-studio-tabular h-6 px-1.5 font-mono text-[10.5px] text-[var(--noteloo-text-muted)] hover:text-[var(--noteloo-text-primary)]"
                         title="Edit A-B loop start and end times"
                       >
                         {formatTimecode(loopStart)}–{formatTimecode(loopEnd)}
@@ -997,10 +1019,10 @@ export function StudioTimeline({
                     >
                       <div className="flex items-center justify-between">
                         <div>
-                          <p className="font-display text-xs font-semibold text-[#E4E4E7]">
-                            A-B Loop Range
+                          <p className="font-display text-xs font-semibold text-[var(--noteloo-text-primary)]">
+                            A–B Loop Range
                           </p>
-                          <p className="text-[10px] text-[#A1A1AA]">
+                          <p className="text-[11px] text-[var(--noteloo-text-secondary)]">
                             Repeat a section between A and B. Shortcuts: L, [, ]
                           </p>
                         </div>
@@ -1013,7 +1035,7 @@ export function StudioTimeline({
 
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-mono font-semibold text-[#22D3EE]">
+                          <span className="noteloo-studio-tabular font-mono font-medium text-[var(--noteloo-text-primary)]">
                             A (Start): {formatTimecode(loopStart)}
                           </span>
                           <div className="flex items-center gap-1">
@@ -1067,7 +1089,7 @@ export function StudioTimeline({
 
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-mono font-semibold text-[#22D3EE]">
+                          <span className="noteloo-studio-tabular font-mono font-medium text-[var(--noteloo-text-primary)]">
                             B (End): {formatTimecode(loopEnd)}
                           </span>
                           <div className="flex items-center gap-1">
@@ -1123,11 +1145,11 @@ export function StudioTimeline({
                         />
                       </div>
 
-                      <div className="flex items-center justify-between border-t border-[#292933] pt-2">
+                      <div className="flex items-center justify-between border-t border-[rgb(var(--noteloo-border-rgb)/0.7)] pt-2">
                         <Button
                           size="sm"
                           variant="ghost"
-                          className="h-6 px-2 text-[10px]"
+                          className="h-6 px-2 text-[11px]"
                           onClick={() => seekTo(loopStart)}
                         >
                           Jump to A
@@ -1135,11 +1157,11 @@ export function StudioTimeline({
                         <Button
                           size="sm"
                           variant="ghost"
-                          className="h-6 px-2 gap-1 text-[10px]"
+                          className="h-6 gap-1 px-2 text-[11px]"
                           disabled={!project.loopEnabled && !isCustomLoopRange}
                           onClick={handleResetLoop}
                         >
-                          <RotateCcw className="h-2.5 w-2.5" />
+                          <RotateCcw aria-hidden="true" className="h-2.5 w-2.5" />
                           Reset Full
                         </Button>
                       </div>
@@ -1159,22 +1181,23 @@ export function StudioTimeline({
                         left: `${loopStartPct}%`,
                         width: `${Math.max(0.5, loopEndPct - loopStartPct)}%`,
                         borderColor: project.loopEnabled
-                          ? 'rgba(34, 211, 238, 0.6)'
-                          : 'rgba(34, 211, 238, 0.22)',
+                          ? 'rgb(var(--noteloo-primary-rgb) / 0.5)'
+                          : 'rgb(var(--noteloo-border-hover-rgb) / 0.7)',
                         backgroundColor: project.loopEnabled
-                          ? 'rgba(34, 211, 238, 0.16)'
-                          : 'rgba(34, 211, 238, 0.05)',
+                          ? 'rgb(var(--noteloo-primary-rgb) / 0.12)'
+                          : 'rgb(var(--noteloo-panel-rgb) / 0.35)',
                       }}
                     />
                     <button
                       type="button"
                       onPointerDown={(e) => startDragLoopMarker('A', e)}
                       onClick={(e) => e.stopPropagation()}
+                      aria-label={`Drag Loop A (${formatTimecode(loopStart)})`}
                       title={`Drag Loop A (${formatTimecode(loopStart)})`}
-                      className={`absolute top-1/2 z-20 flex h-5 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center rounded px-1.5 font-mono text-[9px] font-bold shadow transition-colors ${
+                      className={`absolute top-1/2 z-20 flex h-5 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center rounded px-1.5 font-mono text-[10px] font-semibold transition-colors ${
                         project.loopEnabled
-                          ? 'bg-[#22D3EE] text-[#09090B] hover:bg-[#67E8F9]'
-                          : 'border border-[#22D3EE]/50 bg-[#121218] text-[#22D3EE] hover:bg-[#22D3EE] hover:text-[#09090B]'
+                          ? 'bg-[var(--noteloo-primary)] text-[var(--noteloo-background)]'
+                          : 'border border-[rgb(var(--noteloo-border-hover-rgb)/0.95)] bg-[var(--noteloo-elevated)] text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]'
                       }`}
                       style={{ left: `${loopStartPct}%` }}
                     >
@@ -1184,11 +1207,12 @@ export function StudioTimeline({
                       type="button"
                       onPointerDown={(e) => startDragLoopMarker('B', e)}
                       onClick={(e) => e.stopPropagation()}
+                      aria-label={`Drag Loop B (${formatTimecode(loopEnd)})`}
                       title={`Drag Loop B (${formatTimecode(loopEnd)})`}
-                      className={`absolute top-1/2 z-20 flex h-5 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center rounded px-1.5 font-mono text-[9px] font-bold shadow transition-colors ${
+                      className={`absolute top-1/2 z-20 flex h-5 -translate-x-1/2 -translate-y-1/2 cursor-ew-resize items-center rounded px-1.5 font-mono text-[10px] font-semibold transition-colors ${
                         project.loopEnabled
-                          ? 'bg-[#22D3EE] text-[#09090B] hover:bg-[#67E8F9]'
-                          : 'border border-[#22D3EE]/50 bg-[#121218] text-[#22D3EE] hover:bg-[#22D3EE] hover:text-[#09090B]'
+                          ? 'bg-[var(--noteloo-primary)] text-[var(--noteloo-background)]'
+                          : 'border border-[rgb(var(--noteloo-border-hover-rgb)/0.95)] bg-[var(--noteloo-elevated)] text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]'
                       }`}
                       style={{ left: `${loopEndPct}%` }}
                     >
@@ -1199,13 +1223,17 @@ export function StudioTimeline({
               </div>
 
               {/* Row 2: Camera Keyframes (All Keyframe Controls + Diamond Markers) */}
-              <div className="flex h-9 items-center border-b border-[#292933]/60 bg-[#0B0B10]/80">
-                <div className="sticky left-0 z-40 flex h-full w-72 shrink-0 items-center justify-between gap-1.5 border-r border-[#292933] bg-[#121218] px-2.5">
+              <div className="flex h-9 items-center border-b border-[rgb(var(--noteloo-border-rgb)/0.55)] bg-[var(--noteloo-background)]">
+                <div className="sticky left-0 z-40 flex h-full w-72 shrink-0 items-center justify-between gap-1.5 border-r border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-elevated)] px-2.5">
                   <div className="flex items-center gap-1">
                     <Button
                       size="sm"
-                      variant={keyframesEnabled ? 'cyan' : 'ghost'}
-                      className="h-6 px-2 text-[11px]"
+                      variant="ghost"
+                      className={`noteloo-studio-press h-6 px-2 text-[11px] ${
+                        keyframesEnabled
+                          ? 'noteloo-studio-toggle-on'
+                          : 'text-[var(--noteloo-text-muted)] hover:text-[var(--noteloo-text-primary)]'
+                      }`}
                       onClick={() => {
                         const next = !keyframesEnabled;
                         setKeyframesEnabled(next);
@@ -1228,18 +1256,23 @@ export function StudioTimeline({
                     <Button
                       size="sm"
                       variant="secondary"
-                      className="h-6 px-2 gap-1 text-[11px] text-[#E4E4E7]"
+                      className="noteloo-studio-press h-6 gap-1 border-[rgb(var(--noteloo-border-rgb)/0.8)] bg-[var(--noteloo-panel)] px-2 text-[11px] text-[var(--noteloo-text-primary)]"
                       onClick={handleAddCameraKeyframe}
                       title="Anchor current camera angle at playhead"
                     >
                       <Diamond
-                        className={`h-3 w-3 ${keyframesEnabled ? 'text-[#22D3EE]' : 'text-[#71717A]'}`}
+                        aria-hidden="true"
+                        className={`h-3 w-3 ${
+                          keyframesEnabled
+                            ? 'text-[var(--noteloo-primary)]'
+                            : 'text-[var(--noteloo-text-muted)]'
+                        }`}
                       />
                       Keyframe Camera
                     </Button>
                   </div>
                   <span
-                    className="rounded border border-[#292933] bg-[#1C1C23] px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[#A1A1AA]"
+                    className="noteloo-studio-tabular px-1 font-mono text-[11px] text-[var(--noteloo-text-muted)]"
                     title={`${keyframeGroups.length} saved camera keyframe${keyframeGroups.length === 1 ? '' : 's'}`}
                   >
                     {keyframeGroups.length}
@@ -1249,7 +1282,7 @@ export function StudioTimeline({
                 <div className="relative z-10 h-full min-w-0 flex-1 px-3">
                   <div onClick={handleRulerClick} className="relative h-full w-full cursor-pointer">
                     {keyframeGroups.length === 0 ? (
-                      <div className="pointer-events-none flex h-full items-center truncate text-[10px] text-[#71717A]">
+                      <div className="pointer-events-none flex h-full items-center truncate text-[11px] text-[var(--noteloo-text-muted)]">
                         Click &ldquo;Keyframe Camera&rdquo; on the left to anchor the camera at the
                         playhead
                       </div>
@@ -1261,17 +1294,20 @@ export function StudioTimeline({
                           <button
                             key={`${group.time.toFixed(2)}-${group.ids[0]}`}
                             type="button"
+                            aria-label={`Remove ${label} keyframe at ${formatTimecode(group.time)}`}
                             title={`${label} @ ${formatTimecode(group.time)}${keyframesEnabled ? '' : ' (disabled)'} (click to remove)`}
                             onClick={(e) => {
                               e.stopPropagation();
                               removeKeyframes(group.ids);
                             }}
-                            className={`absolute top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-[#EF4444]/15 hover:text-[#EF4444] ${
-                              keyframesEnabled ? 'text-[#22D3EE]' : 'text-[#71717A] opacity-50'
+                            className={`absolute top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-[rgb(var(--noteloo-error-rgb)/0.15)] hover:text-[var(--noteloo-error)] ${
+                              keyframesEnabled
+                                ? 'text-[var(--noteloo-primary)]'
+                                : 'text-[var(--noteloo-text-muted)] opacity-50'
                             }`}
                             style={{ left: `${(group.time / duration) * 100}%` }}
                           >
-                            <Diamond className="h-3.5 w-3.5 fill-current" />
+                            <Diamond aria-hidden="true" className="h-3.5 w-3.5 fill-current" />
                           </button>
                         );
                       })
@@ -1281,15 +1317,15 @@ export function StudioTimeline({
               </div>
             </div>
 
-            {/* Playhead Needle */}
+            {/* Playhead Needle (razor-sharp hardware line — zero neon blur halo) */}
             <div className="pointer-events-none absolute inset-y-0 left-72 right-0 z-30 px-3">
               <div className="relative h-full w-full">
                 <div
                   ref={playheadNeedleRef}
-                  className="absolute inset-y-0 w-0.5 bg-[#22D3EE] shadow-[0_0_8px_#22D3EE]"
+                  className="absolute inset-y-0 w-[1.5px] bg-[var(--noteloo-primary)]"
                   style={{ left: `${playheadPct}%` }}
                 >
-                  <div className="absolute -left-[4px] top-0 h-2.5 w-2.5 rounded-b-sm bg-[#22D3EE] shadow-[0_0_6px_#22D3EE]" />
+                  <div className="absolute -left-[3.25px] top-0 h-2 w-2 rounded-b-[2px] bg-[var(--noteloo-primary)]" />
                 </div>
               </div>
             </div>

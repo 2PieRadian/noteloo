@@ -1,0 +1,116 @@
+/* MIDI Studio — quiet hardware-grade chrome, underline panel tabs, subtle active toggles */
+
+.noteloo-studio-tabular {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.noteloo-studio-press {
+  touch-action: manipulation;
+  transition-property: background-color, border-color, color, transform, opacity;
+  transition-duration: 140ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.noteloo-studio-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Primary monochrome studio CTA (WCAG AAA contrast across all 18 dark themes) */
+.noteloo-studio-cta {
+  background-color: var(--noteloo-text-primary);
+  color: var(--noteloo-background);
+  font-weight: 600;
+}
+
+.noteloo-studio-cta:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+/* Calm subtle-tinted active toggle (replaces screaming neon solid pills) */
+.noteloo-studio-toggle-on {
+  border: 1px solid rgb(var(--noteloo-primary-rgb) / 0.38);
+  background-color: rgb(var(--noteloo-primary-rgb) / 0.14);
+  color: var(--noteloo-primary-soft);
+}
+
+.noteloo-studio-toggle-on:hover:not(:disabled) {
+  background-color: rgb(var(--noteloo-primary-rgb) / 0.22);
+  color: var(--noteloo-text-primary);
+}
+
+/* Neutral elevated active segmented tab (replaces bright green tab blocks) */
+.noteloo-studio-seg-active {
+  background-color: var(--noteloo-panel);
+  color: var(--noteloo-text-primary);
+  box-shadow: inset 0 0 0 1px rgb(var(--noteloo-border-hover-rgb) / 0.65);
+}
+
+/* Flush horizontal underline tab rail for Left & Right studio panels */
+.noteloo-studio-panel-tabs {
+  display: grid;
+  border-bottom: 1px solid rgb(var(--noteloo-border-rgb) / 0.7);
+  background: transparent;
+  border-radius: 0;
+  padding: 0;
+  height: auto;
+}
+
+.noteloo-studio-panel-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  border-radius: 0;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--noteloo-text-secondary);
+  background: transparent;
+  box-shadow: none;
+  transition-property: color, border-color, background-color;
+  transition-duration: 140ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.noteloo-studio-panel-tab:hover {
+  color: var(--noteloo-text-primary);
+}
+
+.noteloo-studio-panel-tab[data-state='active'],
+.noteloo-studio-panel-tab[aria-selected='true'] {
+  color: var(--noteloo-text-primary);
+  border-bottom-color: var(--noteloo-primary);
+  background: transparent;
+  box-shadow: none;
+}
+
+.noteloo-studio-panel-tab:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--noteloo-primary);
+}
+
+/* Sleek translucent viewport HUD bar */
+.noteloo-studio-hud {
+  border: 1px solid rgb(var(--noteloo-border-rgb) / 0.75);
+  background-color: rgb(var(--noteloo-elevated-rgb) / 0.88);
+  backdrop-filter: blur(10px);
+}
+
+/* Clean vertical toolbar separator */
+.noteloo-studio-sep {
+  width: 1px;
+  height: 1rem;
+  flex-shrink: 0;
+  background-color: rgb(var(--noteloo-border-rgb) / 0.8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .noteloo-studio-press,
+  .noteloo-studio-panel-tab {
+    transition-duration: 0.01ms;
+  }
+
+  .noteloo-studio-press:active:not(:disabled) {
+    transform: none;
+  }
+}

@@ -11,7 +11,6 @@ import {
   type GraphicsCapabilities,
 } from '@noteloo/visual-engine';
 import {
-  Badge,
   Button,
   Popover,
   PopoverContent,
@@ -518,211 +517,235 @@ export function StudioViewport3D({
         </Button>
       )}
 
-      {/* Top Overlay: Camera & Quality HUD */}
+      {/* Top Overlay: Compact Single-Row Camera & Quality HUD */}
       {hudVisible && (
-      <div className="pointer-events-none absolute left-3 right-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg border border-[#292933] bg-[#121216]/85 px-2.5 py-1.5 backdrop-blur-md">
-          <Camera className="h-3.5 w-3.5 text-[#22D3EE]" />
-          <div className="flex items-center rounded-md border border-[#292933] bg-[#09090B] p-0.5">
-            <Button
-              size="sm"
-              variant={project?.scene.camera.projection !== '2d' ? 'default' : 'ghost'}
-              className="h-6 px-2 text-[11px]"
-              onClick={() => {
-                if (project?.scene.camera.projection === '2d') {
-                  updateCamera({ projection: 'perspective' });
-                }
-              }}
-            >
-              3D
-            </Button>
-            <Button
-              size="sm"
-              variant={
-                project?.scene.camera.projection === '2d' &&
-                (project.scene.piano.keyCount2D ?? 88) === 88
-                  ? 'default'
-                  : 'ghost'
-              }
-              className="h-6 px-2 text-[11px]"
-              onClick={() => {
-                updateCamera({ projection: '2d' });
-                updatePiano({ keyCount2D: 88 });
-              }}
-            >
-              2D 88
-            </Button>
-            <Button
-              size="sm"
-              variant={
-                project?.scene.camera.projection === '2d' &&
-                project.scene.piano.keyCount2D === 61
-                  ? 'default'
-                  : 'ghost'
-              }
-              className="h-6 px-2 text-[11px]"
-              onClick={() => {
-                updateCamera({ projection: '2d' });
-                updatePiano({ keyCount2D: 61 });
-              }}
-            >
-              2D 61
-            </Button>
-          </div>
-
-          {project?.scene.camera.projection === '2d' && (
-            <>
-              <div className="flex items-center gap-2 pl-1.5">
-                <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Key Height</span>
-                <Slider
-                  aria-label="2D Key Height"
-                  className="w-24"
-                  value={[project.scene.piano.keyHeight2D ?? 1]}
-                  min={0.4}
-                  max={2.5}
-                  step={0.05}
-                  onValueChange={([v]) => v !== undefined && updatePiano({ keyHeight2D: v })}
-                />
-                <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
-                  {(project.scene.piano.keyHeight2D ?? 1).toFixed(2)}x
-                </span>
-              </div>
-
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 gap-1.5 border-l border-[#292933] pl-2.5 pr-2 text-[11px]"
-                    aria-label="2D Background Settings"
-                  >
-                    <ImageIcon className="h-3.5 w-3.5 text-[#22D3EE]" />
-                    2D BG
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent
-                  align="start"
-                  container={isFullscreen ? containerRef.current : undefined}
-                  className="w-72 p-3.5 noteloo-interactive"
-                >
-                  <div className="mb-2.5">
-                    <p className="font-display text-xs font-semibold text-[#E4E4E7]">
-                      2D Falling Notes Background
-                    </p>
-                    <p className="text-[11px] text-[#A1A1AA]">
-                      Customize the backdrop color, image, and opacity.
-                    </p>
-                  </div>
-                  <Background2DControls
-                    backgroundColor={project.scene.environment.background2DColor ?? '#000000'}
-                    backgroundOpacity={project.scene.environment.background2DOpacity ?? 1}
-                    imageUrl={project.scene.environment.background2DImageUrl ?? null}
-                    imageOpacity={project.scene.environment.background2DImageOpacity ?? 1}
-                    imageFit={project.scene.environment.background2DImageFit ?? 'cover'}
-                    viewportWidth={viewportSize.width}
-                    viewportHeight={viewportSize.height}
-                    keyHeight2D={project.scene.piano.keyHeight2D ?? 1}
-                    exportAspectRatio={project.exportSettings.aspectRatio}
-                    onChange={updateEnvironment}
-                    portalContainer={isFullscreen ? containerRef.current : undefined}
-                  />
-                </PopoverContent>
-              </Popover>
-            </>
-          )}
-
-          {project?.scene.camera.projection !== '2d' && (
-            <>
-              <Select
-                value={project?.scene.camera.preset ?? 'hero-angled'}
-                onValueChange={(v) => handleCameraPreset(v as CameraPresetId)}
-              >
-                <SelectTrigger className="h-7 w-36 border-0 bg-transparent px-1 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent container={isFullscreen ? containerRef.current : undefined}>
-                  <SelectItem value="hero-angled">Hero Angled</SelectItem>
-                  <SelectItem value="top-down">Top-Down Overhead</SelectItem>
-                  <SelectItem value="cinematic-low">Cinematic Low</SelectItem>
-                  <SelectItem value="player-pov">Player POV</SelectItem>
-                  <SelectItem value="side-sweep">Side Sweep</SelectItem>
-                </SelectContent>
-              </Select>
-
+        <div className="pointer-events-none absolute left-3 right-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2">
+          <div className="noteloo-studio-hud pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg px-2 py-1">
+            <Camera aria-hidden="true" className="ml-0.5 h-3.5 w-3.5 text-[var(--noteloo-text-muted)]" />
+            <div className="flex items-center rounded-md border border-[rgb(var(--noteloo-border-rgb)/0.8)] bg-[var(--noteloo-background)] p-0.5">
               <Button
                 size="sm"
                 variant="ghost"
-                className="h-7 px-2 text-[11px]"
-                onClick={() => setSelection({ kind: 'camera' })}
+                className={`noteloo-studio-press h-6 rounded-[4px] px-2 text-[11px] ${
+                  project?.scene.camera.projection !== '2d'
+                    ? 'noteloo-studio-seg-active'
+                    : 'text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]'
+                }`}
+                onClick={() => {
+                  if (project?.scene.camera.projection === '2d') {
+                    updateCamera({ projection: 'perspective' });
+                  }
+                }}
               >
-                {project?.scene.camera.projection === 'orthographic' ? 'Ortho' : 'Persp'}
+                3D
               </Button>
-            </>
-          )}
+              <Button
+                size="sm"
+                variant="ghost"
+                className={`noteloo-studio-press h-6 rounded-[4px] px-2 text-[11px] ${
+                  project?.scene.camera.projection === '2d' &&
+                  (project.scene.piano.keyCount2D ?? 88) === 88
+                    ? 'noteloo-studio-seg-active'
+                    : 'text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]'
+                }`}
+                onClick={() => {
+                  updateCamera({ projection: '2d' });
+                  updatePiano({ keyCount2D: 88 });
+                }}
+              >
+                2D 88
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className={`noteloo-studio-press h-6 rounded-[4px] px-2 text-[11px] ${
+                  project?.scene.camera.projection === '2d' &&
+                  project.scene.piano.keyCount2D === 61
+                    ? 'noteloo-studio-seg-active'
+                    : 'text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]'
+                }`}
+                onClick={() => {
+                  updateCamera({ projection: '2d' });
+                  updatePiano({ keyCount2D: 61 });
+                }}
+              >
+                2D 61
+              </Button>
+            </div>
 
-          <div className="flex items-center gap-1.5 border-l border-[#292933] pl-2">
-            <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Highlight Keys</span>
-            <Switch
-              aria-label="Highlight Pressed Keys"
-              checked={
-                project?.scene.camera.projection === '2d'
-                  ? (project.scene.piano.keyPressGlow2D ?? true)
-                  : Boolean(project?.scene.piano.keyPressGlow)
-              }
-              onCheckedChange={(v) =>
-                updatePiano(
+            {project?.scene.camera.projection === '2d' && (
+              <>
+                <div className="flex items-center gap-2 pl-1">
+                  <span className="whitespace-nowrap text-[11px] text-[var(--noteloo-text-secondary)]">
+                    Key Height
+                  </span>
+                  <Slider
+                    aria-label="2D Key Height"
+                    className="w-20"
+                    value={[project.scene.piano.keyHeight2D ?? 1]}
+                    min={0.4}
+                    max={2.5}
+                    step={0.05}
+                    onValueChange={([v]) => v !== undefined && updatePiano({ keyHeight2D: v })}
+                  />
+                  <span className="noteloo-studio-tabular w-9 text-right font-mono text-[11px] text-[var(--noteloo-text-primary)]">
+                    {(project.scene.piano.keyHeight2D ?? 1).toFixed(2)}×
+                  </span>
+                </div>
+
+                <span aria-hidden="true" className="noteloo-studio-sep" />
+
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="noteloo-studio-press h-6 gap-1.5 px-2 text-[11px] text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]"
+                      aria-label="2D Background Settings"
+                    >
+                      <ImageIcon aria-hidden="true" className="h-3.5 w-3.5" />
+                      2D BG
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent
+                    align="start"
+                    container={isFullscreen ? containerRef.current : undefined}
+                    className="w-72 p-3.5 noteloo-interactive"
+                  >
+                    <div className="mb-2.5">
+                      <p className="font-display text-xs font-semibold text-[var(--noteloo-text-primary)]">
+                        2D Falling Notes Background
+                      </p>
+                      <p className="text-[11px] text-[var(--noteloo-text-secondary)]">
+                        Customize the backdrop color, image, and opacity.
+                      </p>
+                    </div>
+                    <Background2DControls
+                      backgroundColor={project.scene.environment.background2DColor ?? '#000000'}
+                      backgroundOpacity={project.scene.environment.background2DOpacity ?? 1}
+                      imageUrl={project.scene.environment.background2DImageUrl ?? null}
+                      imageOpacity={project.scene.environment.background2DImageOpacity ?? 1}
+                      imageFit={project.scene.environment.background2DImageFit ?? 'cover'}
+                      viewportWidth={viewportSize.width}
+                      viewportHeight={viewportSize.height}
+                      keyHeight2D={project.scene.piano.keyHeight2D ?? 1}
+                      exportAspectRatio={project.exportSettings.aspectRatio}
+                      onChange={updateEnvironment}
+                      portalContainer={isFullscreen ? containerRef.current : undefined}
+                    />
+                  </PopoverContent>
+                </Popover>
+              </>
+            )}
+
+            {project?.scene.camera.projection !== '2d' && (
+              <>
+                <Select
+                  value={project?.scene.camera.preset ?? 'hero-angled'}
+                  onValueChange={(v) => handleCameraPreset(v as CameraPresetId)}
+                >
+                  <SelectTrigger
+                    aria-label="Camera preset"
+                    className="h-6 w-28 border-0 bg-transparent px-1.5 text-[11.5px] shadow-none"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent container={isFullscreen ? containerRef.current : undefined}>
+                    <SelectItem value="hero-angled">Hero Angled</SelectItem>
+                    <SelectItem value="top-down">Top-Down Overhead</SelectItem>
+                    <SelectItem value="cinematic-low">Cinematic Low</SelectItem>
+                    <SelectItem value="player-pov">Player POV</SelectItem>
+                    <SelectItem value="side-sweep">Side Sweep</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="noteloo-studio-press h-6 px-1.5 text-[11px] text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]"
+                  onClick={() => setSelection({ kind: 'camera' })}
+                >
+                  {project?.scene.camera.projection === 'orthographic' ? 'Ortho' : 'Persp'}
+                </Button>
+              </>
+            )}
+
+            <span aria-hidden="true" className="noteloo-studio-sep" />
+
+            <div className="flex items-center gap-1.5 px-1">
+              <span className="whitespace-nowrap text-[11px] text-[var(--noteloo-text-secondary)]">
+                Highlight
+              </span>
+              <Switch
+                aria-label="Highlight Pressed Keys"
+                checked={
                   project?.scene.camera.projection === '2d'
-                    ? { keyPressGlow2D: v }
-                    : { keyPressGlow: v },
-                )
-              }
-            />
+                    ? (project.scene.piano.keyPressGlow2D ?? true)
+                    : Boolean(project?.scene.piano.keyPressGlow)
+                }
+                onCheckedChange={(v) =>
+                  updatePiano(
+                    project?.scene.camera.projection === '2d'
+                      ? { keyPressGlow2D: v }
+                      : { keyPressGlow: v },
+                  )
+                }
+              />
+            </div>
+          </div>
+
+          <div className="noteloo-studio-hud pointer-events-auto flex items-center gap-1.5 rounded-lg px-2 py-1">
+            <span className="noteloo-studio-tabular px-1 font-mono text-[11px] text-[var(--noteloo-text-secondary)]">
+              {fpsDisplay} FPS
+            </span>
+            {caps?.webgpu && (
+              <>
+                <span aria-hidden="true" className="noteloo-studio-sep" />
+                <span className="px-1 font-mono text-[10.5px] text-[var(--noteloo-text-muted)]">
+                  WebGPU
+                </span>
+              </>
+            )}
+            <span aria-hidden="true" className="noteloo-studio-sep" />
+            <Select value={quality} onValueChange={(v) => setQuality(v as QualityLevel)}>
+              <SelectTrigger
+                aria-label="Viewport quality"
+                className="h-6 w-[72px] border-0 bg-transparent px-1 text-[11.5px] shadow-none"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent container={isFullscreen ? containerRef.current : undefined}>
+                <SelectItem value="low">Low</SelectItem>
+                <SelectItem value="medium">Medium</SelectItem>
+                <SelectItem value="high">High</SelectItem>
+                <SelectItem value="ultra">Ultra</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setHudVisible(false)}
+              aria-label="Hide viewport UI"
+              title="Hide UI (H)"
+              className="noteloo-studio-press h-6 w-6"
+            >
+              <EyeOff aria-hidden="true" className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              onClick={toggleFullscreen}
+              aria-label="Toggle fullscreen viewport"
+              className="noteloo-studio-press h-6 w-6"
+            >
+              {isFullscreen ? (
+                <Minimize2 aria-hidden="true" className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 aria-hidden="true" className="h-3.5 w-3.5" />
+              )}
+            </Button>
           </div>
         </div>
-
-        <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-[#292933] bg-[#121216]/85 px-2.5 py-1.5 backdrop-blur-md">
-          <Badge variant="secondary" className="font-mono text-[10px]">
-            {fpsDisplay} FPS
-          </Badge>
-          {caps?.webgpu && (
-            <Badge variant="cyan" className="text-[10px]">
-              WebGPU Ready
-            </Badge>
-          )}
-          <Select value={quality} onValueChange={(v) => setQuality(v as QualityLevel)}>
-            <SelectTrigger className="h-7 w-24 border-0 bg-transparent px-1 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent container={isFullscreen ? containerRef.current : undefined}>
-              <SelectItem value="low">Low</SelectItem>
-              <SelectItem value="medium">Medium</SelectItem>
-              <SelectItem value="high">High</SelectItem>
-              <SelectItem value="ultra">Ultra</SelectItem>
-            </SelectContent>
-          </Select>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            onClick={() => setHudVisible(false)}
-            aria-label="Hide viewport UI"
-            title="Hide UI (H)"
-          >
-            <EyeOff className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            onClick={toggleFullscreen}
-            aria-label="Toggle fullscreen viewport"
-          >
-            {isFullscreen ? (
-              <Minimize2 className="h-3.5 w-3.5" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" />
-            )}
-          </Button>
-        </div>
-      </div>
       )}
     </div>
   );

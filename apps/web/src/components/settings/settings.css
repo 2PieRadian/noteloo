@@ -1,0 +1,171 @@
+/* Platform Settings — quiet editorial layout, underline tabs, machined keycaps, micro-motion */
+
+.noteloo-settings-root {
+  color: var(--noteloo-text-primary);
+}
+
+.noteloo-settings-heading {
+  text-wrap: balance;
+}
+
+.noteloo-settings-prose {
+  text-wrap: pretty;
+}
+
+.noteloo-settings-tabular {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+/* Underline navigation rail (single horizontal hairline rail across desktop & mobile) */
+.noteloo-settings-tablist {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.25rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid rgb(var(--noteloo-border-rgb) / 0.7);
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  height: auto;
+}
+
+.noteloo-settings-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.noteloo-settings-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 2.5rem;
+  padding: 0 0.875rem;
+  margin-bottom: -1px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--noteloo-text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+  transition-property: color, border-color;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.noteloo-settings-tab:hover {
+  color: var(--noteloo-text-primary);
+}
+
+.noteloo-settings-tab[data-state='active'] {
+  color: var(--noteloo-text-primary);
+  border-bottom-color: var(--noteloo-primary);
+  background: transparent;
+  box-shadow: none;
+}
+
+.noteloo-settings-tab:focus-visible {
+  outline: none;
+  border-radius: 0.375rem;
+  box-shadow: 0 0 0 2px var(--noteloo-primary);
+}
+
+/* Elevated hairline surface (single depth layer — no nested card stacks) */
+.noteloo-settings-surface {
+  border-radius: 0.75rem;
+  border: 1px solid rgb(var(--noteloo-border-rgb) / 0.7);
+  background-color: var(--noteloo-elevated);
+}
+
+/* Preset gallery tile (sits directly on canvas — zero nested card wrapper) */
+.noteloo-preset-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  padding: 0.75rem;
+  border-radius: 0.625rem;
+  border: 1px solid rgb(var(--noteloo-border-rgb) / 0.7);
+  background-color: var(--noteloo-elevated);
+  text-align: left;
+  touch-action: manipulation;
+  transition-property: border-color, background-color, transform;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.noteloo-preset-tile:hover {
+  border-color: rgb(var(--noteloo-border-hover-rgb) / 0.95);
+  background-color: rgb(var(--noteloo-panel-rgb) / 0.55);
+}
+
+.noteloo-preset-tile[data-active='true'] {
+  border-color: rgb(var(--noteloo-primary-rgb) / 0.75);
+  background-color: rgb(var(--noteloo-primary-rgb) / 0.07);
+}
+
+.noteloo-preset-tile:active {
+  transform: scale(0.985);
+}
+
+.noteloo-preset-tile:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--noteloo-primary);
+}
+
+/* Tactile press helper (exact GPU properties, never transition: all) */
+.noteloo-settings-press {
+  touch-action: manipulation;
+  transition-property: background-color, border-color, color, transform, opacity;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.noteloo-settings-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Hit target extension for compact icon controls */
+.noteloo-settings-hit {
+  position: relative;
+}
+
+.noteloo-settings-hit::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+}
+
+/* Machined keyboard shortcut keycap */
+.noteloo-settings-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  height: 1.375rem;
+  padding: 0 0.375rem;
+  border-radius: 0.3125rem;
+  border: 1px solid rgb(var(--noteloo-border-rgb) / 0.95);
+  border-bottom-width: 2px;
+  background-color: var(--noteloo-background);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--noteloo-text-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .noteloo-settings-tab,
+  .noteloo-preset-tile,
+  .noteloo-settings-press {
+    transition-duration: 0.01ms;
+  }
+
+  .noteloo-preset-tile:active,
+  .noteloo-settings-press:active:not(:disabled) {
+    transform: none;
+  }
+}

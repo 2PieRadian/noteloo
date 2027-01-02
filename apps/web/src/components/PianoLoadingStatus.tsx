@@ -28,9 +28,9 @@ export function PianoLoadingStatus({
         type="button"
         onClick={() => void prepareSalamanderSamples()}
         title={loadState.error ?? 'Failed to download Salamander samples. Click to retry.'}
-        className="inline-flex h-7 items-center gap-1.5 rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 text-[11px] font-medium text-amber-300 transition-colors hover:bg-amber-500/20"
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[rgb(var(--noteloo-warning-rgb)/0.35)] bg-[var(--noteloo-background)] px-2.5 text-[11.5px] font-medium text-[var(--noteloo-text-secondary)] transition-colors hover:border-[rgb(var(--noteloo-warning-rgb)/0.55)] hover:text-[var(--noteloo-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--noteloo-primary)]"
       >
-        <AlertCircle className="h-3 w-3 shrink-0" />
+        <AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[var(--noteloo-warning)]" />
         <span>Piano sound offline · Retry</span>
       </button>
     );
@@ -46,10 +46,10 @@ export function PianoLoadingStatus({
       role="status"
       aria-live="polite"
       title="Downloading 48 kHz studio Salamander Grand Piano samples in the background. Instant preview piano plays while downloading."
-      className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[#8B5CF6]/35 bg-[#8B5CF6]/10 px-2.5 text-[11px] font-medium text-[#C4B5FD]"
+      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[rgb(var(--noteloo-border-rgb)/0.8)] bg-[var(--noteloo-background)] px-2.5 text-[11.5px] font-medium text-[var(--noteloo-text-secondary)]"
     >
-      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#A78BFA]" />
-      <span className="whitespace-nowrap">
+      <Loader2 aria-hidden="true" className="h-3 w-3 shrink-0 animate-spin text-[var(--noteloo-primary)]" />
+      <span className="whitespace-nowrap" style={{ fontVariantNumeric: 'tabular-nums lining-nums' }}>
         {loadState.total > 0 && loadState.completed > 0
           ? `Downloading piano… ${loadState.completed}/${loadState.total} (${pct}%)`
           : 'Downloading piano…'}

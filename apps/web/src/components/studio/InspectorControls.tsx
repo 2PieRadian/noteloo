@@ -47,17 +47,17 @@ export function InfoLabel({
           <button
             type="button"
             aria-label={`${label}: ${tooltip}`}
-            className="group inline-flex min-w-0 items-center gap-1 rounded text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#8B5CF6]"
+            className="group inline-flex min-w-0 items-center gap-1 rounded text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--noteloo-primary)]"
           >
             <Label
               htmlFor={htmlFor}
-              className="cursor-help truncate text-xs font-medium text-[#D4D4D8] transition-colors group-hover:text-white"
+              className="cursor-help truncate text-xs font-medium text-[var(--noteloo-text-primary)]/90 transition-colors group-hover:text-[var(--noteloo-text-primary)]"
             >
               {label}
             </Label>
             <Info
               aria-hidden="true"
-              className="h-3 w-3 shrink-0 text-[#71717A] transition-colors group-hover:text-[#22D3EE] group-focus-visible:text-[#22D3EE]"
+              className="h-3 w-3 shrink-0 text-[var(--noteloo-text-muted)]/75 transition-colors group-hover:text-[var(--noteloo-text-primary)] group-focus-visible:text-[var(--noteloo-text-primary)]"
             />
           </button>
         </TooltipTrigger>
@@ -65,13 +65,13 @@ export function InfoLabel({
           side="top"
           align="start"
           container={portalContainer ?? undefined}
-          className="max-w-[235px] whitespace-normal text-[11px] leading-relaxed text-[#E4E4E7]"
+          className="max-w-[235px] whitespace-normal text-[11px] leading-relaxed text-[var(--noteloo-text-primary)]"
         >
           {tooltip}
         </TooltipContent>
       </Tooltip>
       {badge && (
-        <span className="shrink-0 rounded bg-[#23232D] px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-[#A1A1AA]">
+        <span className="shrink-0 font-mono text-[10px] font-medium uppercase tracking-[0.04em] text-[var(--noteloo-text-muted)]">
           {badge}
         </span>
       )}
@@ -108,7 +108,7 @@ export function SliderRow({
     <div className={cn('space-y-1', disabled && 'opacity-50')}>
       <div className="flex items-center justify-between gap-2">
         <InfoLabel label={label} tooltip={tooltip} badge={badge} />
-        <span className="shrink-0 font-mono text-[11px] text-[#A1A1AA]">
+        <span className="noteloo-studio-tabular shrink-0 font-mono text-[11.5px] text-[var(--noteloo-text-secondary)]">
           {formatStepValue(value, step)}
           {suffix}
         </span>
@@ -147,7 +147,9 @@ export function ColorRow({
     <div className="flex items-center justify-between gap-2">
       <InfoLabel label={label} tooltip={tooltip} badge={badge} portalContainer={portalContainer} />
       <div className="flex shrink-0 items-center gap-2">
-        <span className="font-mono text-[10px] text-[#A1A1AA]">{value.toUpperCase()}</span>
+        <span className="noteloo-studio-tabular font-mono text-[11px] text-[var(--noteloo-text-muted)]">
+          {value.toUpperCase()}
+        </span>
         <ColorPicker value={value} onChange={onChange} aria-label={label} align="end" />
       </div>
     </div>
@@ -171,10 +173,12 @@ export function ColorTile({
   onChange,
 }: ColorTileProps): React.JSX.Element {
   return (
-    <div className="flex items-center justify-between gap-1.5 rounded-md border border-[#262631] bg-[#111116] px-2 py-1.5">
-      <div className="min-w-0">
+    <div className="flex items-center justify-between gap-1.5 rounded-md border border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-background)] px-2.5 py-2">
+      <div className="min-w-0 space-y-0.5">
         <InfoLabel label={label} tooltip={tooltip} />
-        <div className="font-mono text-[10px] text-[#71717A]">{value.toUpperCase()}</div>
+        <div className="noteloo-studio-tabular font-mono text-[10.5px] text-[var(--noteloo-text-muted)]">
+          {value.toUpperCase()}
+        </div>
       </div>
       <ColorPicker
         value={value}
@@ -281,44 +285,46 @@ export function InspectorSection({
   };
 
   return (
-    <section className="rounded-lg border border-[#24242E] bg-[#16161C]/85 p-2.5">
+    <section className="border-t border-[rgb(var(--noteloo-border-rgb)/0.6)] pt-3">
       {collapsible ? (
         <button
           type="button"
           aria-expanded={isOpen}
           onClick={toggle}
-          className="flex w-full items-center justify-between gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#8B5CF6]"
+          className="flex w-full items-center justify-between gap-2 rounded py-0.5 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--noteloo-primary)]"
         >
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
+            <span className="truncate text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--noteloo-text-muted)]">
               {title}
             </span>
             {badge && (
-              <span className="shrink-0 rounded bg-[#23232D] px-1.5 py-0.5 text-[9px] font-medium uppercase text-[#A1A1AA]">
+              <span className="shrink-0 font-mono text-[10px] uppercase text-[var(--noteloo-text-muted)]/80">
                 {badge}
               </span>
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {!isOpen && summary && (
-              <span className="max-w-[120px] truncate text-[10px] text-[#71717A]">{summary}</span>
+              <span className="noteloo-studio-tabular max-w-[125px] truncate font-mono text-[10.5px] text-[var(--noteloo-text-muted)]">
+                {summary}
+              </span>
             )}
             <ChevronDown
               aria-hidden="true"
               className={cn(
-                'h-3.5 w-3.5 text-[#71717A] transition-transform',
-                isOpen && 'rotate-180 text-[#E4E4E7]',
+                'h-3.5 w-3.5 text-[var(--noteloo-text-muted)] transition-transform',
+                isOpen && 'rotate-180 text-[var(--noteloo-text-primary)]',
               )}
             />
           </div>
         </button>
       ) : (
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A1A1AA]">
+          <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-[var(--noteloo-text-muted)]">
             {title}
           </span>
           {badge && (
-            <span className="shrink-0 rounded bg-[#23232D] px-1.5 py-0.5 text-[9px] font-medium uppercase text-[#A1A1AA]">
+            <span className="shrink-0 font-mono text-[10px] uppercase text-[var(--noteloo-text-muted)]/80">
               {badge}
             </span>
           )}
@@ -373,7 +379,7 @@ export function SubTabBar<T extends string>({
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className="grid gap-1 rounded-lg border border-[#262631] bg-[#0B0B0F] p-1"
+      className="grid gap-1 rounded-lg border border-[rgb(var(--noteloo-border-rgb)/0.75)] bg-[var(--noteloo-background)] p-0.5"
       style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
     >
       {options.map((opt, idx) => {
@@ -391,18 +397,20 @@ export function SubTabBar<T extends string>({
             onClick={() => onChange(opt.value)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
             className={cn(
-              'flex items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8B5CF6]',
+              'noteloo-studio-press flex items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--noteloo-primary)]',
               active
-                ? 'bg-[#23232F] text-[#F4F4F5] shadow-sm'
-                : 'text-[#A1A1AA] hover:text-[#E4E4E7]',
+                ? 'noteloo-studio-seg-active'
+                : 'text-[var(--noteloo-text-secondary)] hover:text-[var(--noteloo-text-primary)]',
             )}
           >
             <span className="truncate">{opt.label}</span>
             {opt.badge && (
               <span
                 className={cn(
-                  'rounded px-1 text-[9px] font-semibold uppercase',
-                  active ? 'bg-[#8B5CF6]/25 text-[#C4B5FD]' : 'bg-[#1B1B24] text-[#71717A]',
+                  'rounded px-1 text-[10px] font-medium uppercase',
+                  active
+                    ? 'bg-[rgb(var(--noteloo-primary-rgb)/0.2)] text-[var(--noteloo-primary-soft)]'
+                    : 'text-[var(--noteloo-text-muted)]',
                 )}
               >
                 {opt.badge}

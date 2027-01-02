@@ -1,11 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { PianoAudioEngine, stopAllAudioEngines } from '@noteloo/audio-engine';
 import { createBlankLocalProject, useStudioStore } from '@noteloo/editor-core';
 import type { ProjectDocument } from '@noteloo/shared';
 import {
-  Badge,
   Button,
   Dialog,
   DialogContent,
@@ -14,19 +13,8 @@ import {
   DialogTitle,
   Input,
   Label,
-  NotelooLogo,
 } from '@noteloo/ui';
-import {
-  ArrowLeft,
-  BookmarkPlus,
-  Download,
-  Loader2,
-  PanelLeft,
-  PanelRight,
-  Redo2,
-  Save,
-  Undo2,
-} from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
 import { formatMidiImportError, parseLocalMidiFile } from '../lib/midiImport.js';
@@ -42,7 +30,9 @@ import { ExportStudioModal } from '../components/studio/ExportStudioModal.js';
 import { StudioLeftPanel } from '../components/studio/StudioLeftPanel.js';
 import { StudioRightPanel } from '../components/studio/StudioRightPanel.js';
 import { StudioTimeline } from '../components/studio/StudioTimeline.js';
+import { StudioTopBar } from '../components/studio/StudioTopBar.js';
 import { StudioViewport3D } from '../components/studio/StudioViewport3D.js';
+import '../components/studio/studio.css';
 
 export function StudioPage(): React.JSX.Element {
   const { projectId } = useParams<{ projectId?: string }>();
@@ -408,116 +398,37 @@ export function StudioPage(): React.JSX.Element {
 
   if (loading || !project) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[#09090B]">
+      <div className="flex h-screen w-screen items-center justify-center bg-[var(--noteloo-background)]">
         <div className="flex flex-col items-center gap-3">
-          <Loader2 className="h-7 w-7 animate-spin text-[#8B5CF6]" />
-          <p className="text-xs text-[#A1A1AA]">Initializing Noteloo 3D Studio...</p>
+          <Loader2 className="h-6 w-6 animate-spin text-[var(--noteloo-primary)]" />
+          <p className="text-xs text-[var(--noteloo-text-secondary)]">
+            Initializing Noteloo 3D Studio…
+          </p>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090B] text-[#E4E4E7]">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--noteloo-background)] text-[var(--noteloo-text-primary)]">
       {/* Studio Top Toolbar */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[#292933] bg-[#121216] px-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Button variant="ghost" size="icon-sm" asChild title="Back to Dashboard">
-            <Link to="/dashboard" onClick={stopPlaybackForLeave}>
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
-          </Button>
-          <NotelooLogo size="sm" showWordmark={false} />
-          <Input
-            value={project.title}
-            onChange={(e) => setTitle(e.target.value)}
-            aria-label="Project title"
-            className="h-7 w-48 sm:w-64 border-transparent bg-transparent px-2 font-display text-sm font-semibold hover:border-[#292933] focus:border-[#8B5CF6] focus:bg-[#09090B]"
-          />
-          <Badge
-            variant={
-              saveStatus === 'saved' ? 'secondary' : saveStatus === 'error' ? 'destructive' : 'cyan'
-            }
-            className="hidden sm:inline-flex text-[10px]"
-          >
-            {saveStatus === 'saving'
-              ? 'Saving...'
-              : saveStatus === 'saved'
-                ? 'Saved'
-                : saveStatus === 'error'
-                  ? 'Offline'
-                  : 'Unsaved'}
-          </Badge>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            disabled={past.length === 0}
-            onClick={undo}
-            title="Undo (Ctrl+Z)"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            disabled={future.length === 0}
-            onClick={redo}
-            title="Redo (Ctrl+Shift+Z)"
-          >
-            <Redo2 className="h-3.5 w-3.5" />
-          </Button>
-
-          <Button
-            size="icon-sm"
-            variant={leftPanelOpen ? 'secondary' : 'ghost'}
-            onClick={() => togglePanel('left')}
-            title="Toggle left assets panel"
-          >
-            <PanelLeft className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant={rightPanelOpen ? 'secondary' : 'ghost'}
-            onClick={() => togglePanel('right')}
-            title="Toggle right inspector"
-          >
-            <PanelRight className="h-3.5 w-3.5" />
-          </Button>
-
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => setSavePresetOpen(true)}
-            className="hidden md:inline-flex gap-1.5 text-xs"
-          >
-            <BookmarkPlus className="h-3.5 w-3.5" />
-            Save Preset
-          </Button>
-
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => void saveNow()}
-            className="gap-1.5 text-xs"
-          >
-            <Save className="h-3.5 w-3.5" />
-            Save
-          </Button>
-
-          <Button
-            size="sm"
-            onClick={() => setExportOpen(true)}
-            className="gap-1.5 text-xs"
-            title="Export Video, Studio Audio, or MIDI"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export
-          </Button>
-        </div>
-      </header>
+      <StudioTopBar
+        title={project.title}
+        saveStatus={saveStatus}
+        canUndo={past.length > 0}
+        canRedo={future.length > 0}
+        leftPanelOpen={leftPanelOpen}
+        rightPanelOpen={rightPanelOpen}
+        onLeave={stopPlaybackForLeave}
+        onTitleChange={setTitle}
+        onUndo={undo}
+        onRedo={redo}
+        onToggleLeftPanel={() => togglePanel('left')}
+        onToggleRightPanel={() => togglePanel('right')}
+        onOpenSavePreset={() => setSavePresetOpen(true)}
+        onSave={() => void saveNow()}
+        onOpenExport={() => setExportOpen(true)}
+      />
 
       {/* Main 3-Column Studio Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -558,28 +469,45 @@ export function StudioPage(): React.JSX.Element {
 
       {/* Save Scene Preset Dialog */}
       <Dialog open={savePresetOpen} onOpenChange={setSavePresetOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Save Visualizer Preset</DialogTitle>
-            <DialogDescription>
+        <DialogContent className="max-w-md border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-elevated)] p-6">
+          <DialogHeader className="mb-5 space-y-1.5">
+            <DialogTitle className="font-display text-lg font-semibold tracking-[-0.02em]">
+              Save Visualizer Preset
+            </DialogTitle>
+            <DialogDescription className="text-[13px] leading-relaxed text-[var(--noteloo-text-secondary)]">
               Save your current piano, lighting, environment, and effects configuration.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <Label>Preset Name</Label>
+          <div className="space-y-5">
+            <div className="space-y-2">
+              <Label
+                htmlFor="studio-preset-name"
+                className="text-xs font-medium text-[var(--noteloo-text-secondary)]"
+              >
+                Preset Name
+              </Label>
               <Input
+                id="studio-preset-name"
                 value={presetName}
                 onChange={(e) => setPresetName(e.target.value)}
                 placeholder="My Aurora Stage"
                 autoFocus
+                className="h-9 border-[rgb(var(--noteloo-border-rgb)/0.85)] bg-[var(--noteloo-background)] text-[13.5px]"
               />
             </div>
             <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setSavePresetOpen(false)}>
+              <Button
+                variant="ghost"
+                onClick={() => setSavePresetOpen(false)}
+                className="noteloo-studio-press h-9 text-[13px]"
+              >
                 Cancel
               </Button>
-              <Button disabled={!presetName.trim()} onClick={() => void handleSavePreset()}>
+              <Button
+                disabled={!presetName.trim()}
+                onClick={() => void handleSavePreset()}
+                className="noteloo-studio-press noteloo-studio-cta h-9 border-0 text-[13px] shadow-none"
+              >
                 Save Preset
               </Button>
             </div>
