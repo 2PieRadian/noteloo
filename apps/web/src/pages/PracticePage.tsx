@@ -5,11 +5,9 @@ import {
   MidiParseError,
   PRACTICE_KEY_WRONG,
   PracticeSessionEngine,
-  WebMidiManager,
   buildMidiIndex,
   buildMidiMetronomeBeats,
   buildPracticePlan,
-  checkWebMidiSupport,
   evaluatePedalCueAtTime,
   getMidiBpmAtTime,
   getMidiTimeSignatureAtTime,
@@ -17,7 +15,6 @@ import {
   parseMidiArrayBuffer,
   pick2DPianoKeyAtNormalizedPoint,
   type LiveMidiNoteEvent,
-  type MidiDeviceInfo,
   type PedalCueState,
   type PracticeHandFilter,
   type PracticeMode,
@@ -89,6 +86,7 @@ import {
 } from '../components/studio/Background2DControls.js';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
+import { useSharedWebMidi } from '../hooks/useSharedWebMidi.js';
 import { usePlatformTheme } from '../lib/themeProvider.js';
 import { notifyToast } from '../lib/toast.js';
 
@@ -198,7 +196,6 @@ export function PracticePage(): React.JSX.Element {
   // 2) userAudioEngine: optional browser synth monitor for user's own key presses (toggle off for physical piano speakers)
   const midiAudioEngine = useMemo(() => new PianoAudioEngine(), []);
   const userAudioEngine = useMemo(() => new PianoAudioEngine(), []);
-  const midiManager = useMemo(() => new WebMidiManager(), []);
   const sessionEngineRef = useRef<PracticeSessionEngine>(new PracticeSessionEngine());
 
   // Loaded MIDI & Practice Mode configuration
@@ -241,12 +238,7 @@ export function PracticePage(): React.JSX.Element {
   const [viewportSize, setViewportSize] = useState({ width: 1280, height: 720 });
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Web MIDI Device state
-  const webMidiSupport = useMemo(() => checkWebMidiSupport(), []);
-  const [devices, setDevices] = useState<MidiDeviceInfo[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState('all');
-  const [midiConnected, setMidiConnected] = useState(false);
-  const [midiError, setMidiError] = useState<string | null>(null);
+  // User sustain pedal state (Web MIDI device connection is shared app-wide)
   const [userSustainDown, setUserSustainDown] = useState(false);
 
   // Live HUD state (throttled cleanly from RAF loop + immediate on user input)
@@ -662,9 +654,13 @@ export function PracticePage(): React.JSX.Element {
 
       // Play user's own piano monitor sound if enabled
       if (myPianoSoundRef.current) {
-        await userAudioEngine.ensureStarted(userAudioConfigRef.current);
-        if (physicallyHeldRef.current.has(midiNote)) {
+        if (userAudioEngine.isInitialized()) {
           userAudioEngine.noteOn(midiNote, velocity);
+        } else {
+          await userAudioEngine.ensureStarted(userAudioConfigRef.current);
+          if (physicallyHeldRef.current.has(midiNote)) {
+            userAudioEngine.noteOn(midiNote, velocity);
+          }
         }
       } else if (
         engine.getMode() === 'wait' &&
@@ -672,7 +668,9 @@ export function PracticePage(): React.JSX.Element {
         res.matchedNotes.length > 0
       ) {
         // When user piano monitor is off but MIDI sound is ON in Wait Mode, voice matched notes via MIDI engine
-        await midiAudioEngine.ensureStarted(midiAudioConfigRef.current);
+        if (!midiAudioEngine.isInitialized()) {
+          await midiAudioEngine.ensureStarted(midiAudioConfigRef.current);
+        }
         for (const n of res.matchedNotes) {
           const playable = audioNoteByIdRef.current.get(n.id) ?? n;
           midiAudioEngine.triggerPlayableNote(playable, playbackRateRef.current);
@@ -713,13 +711,8 @@ export function PracticePage(): React.JSX.Element {
     [midiAudioEngine, userAudioEngine, syncHudSnapshot],
   );
 
-  // Connect Web MIDI lifecycle + dispose audio on unmount
-  useEffect(() => {
-    preloadSalamanderSamples();
-    const unsubDevices = midiManager.onDevicesChanged((list) => {
-      setDevices(list);
-    });
-    const unsubEvents = midiManager.onMidiEvent((ev: LiveMidiNoteEvent) => {
+  const handlePracticeMidiEvent = useCallback(
+    (ev: LiveMidiNoteEvent) => {
       if (ev.type === 'note-on') {
         void triggerUserNoteOn(ev.midi, ev.velocity);
       } else if (ev.type === 'note-off') {
@@ -727,27 +720,32 @@ export function PracticePage(): React.JSX.Element {
       } else if (ev.type === 'sustain') {
         triggerUserSustain(Boolean(ev.sustainDown));
       }
-    });
+    },
+    [triggerUserNoteOn, triggerUserNoteOff, triggerUserSustain],
+  );
 
+  const {
+    support: webMidiSupport,
+    connected: midiConnected,
+    devices,
+    selectedDeviceId,
+    midiError,
+    connect: connectSharedMidi,
+    selectDevice: selectSharedMidiDevice,
+  } = useSharedWebMidi({ onMidiEvent: handlePracticeMidiEvent });
+
+  // Preload samples & dispose page audio engines on unmount (keep shared Web MIDI alive)
+  useEffect(() => {
+    preloadSalamanderSamples();
     return () => {
-      unsubDevices();
-      unsubEvents();
-      midiManager.disconnect();
       midiAudioEngine.dispose();
       userAudioEngine.dispose();
     };
-  }, [midiManager, midiAudioEngine, userAudioEngine, triggerUserNoteOn, triggerUserNoteOff, triggerUserSustain]);
+  }, [midiAudioEngine, userAudioEngine]);
 
   const handleConnectMidi = async () => {
-    setMidiError(null);
-    const res = await midiManager.requestAccess();
-    if (!res.ok) {
-      setMidiError(res.error);
-      setMidiConnected(false);
-      return;
-    }
-    setDevices(res.devices);
-    setMidiConnected(true);
+    const res = await connectSharedMidi();
+    if (!res.ok) return;
     notifyToast('MIDI keyboard ready', {
       description:
         res.devices.length > 0
@@ -1451,10 +1449,7 @@ export function PracticePage(): React.JSX.Element {
             {midiConnected && (
               <Select
                 value={selectedDeviceId}
-                onValueChange={(id) => {
-                  setSelectedDeviceId(id);
-                  midiManager.selectDevice(id === 'all' ? null : id);
-                }}
+                onValueChange={selectSharedMidiDevice}
               >
                 <SelectTrigger aria-label="MIDI Input Device" className="h-8 w-44 text-xs">
                   <SelectValue placeholder="All MIDI inputs" />

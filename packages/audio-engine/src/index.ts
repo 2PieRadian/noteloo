@@ -424,6 +424,25 @@ export function stopAllAudioEngines(): void {
   }
 }
 
+function isSameAudioConfig(
+  a: AudioEngineConfig | null,
+  b: AudioEngineConfig,
+): boolean {
+  if (!a) return false;
+  if (a === b) return true;
+  return (
+    a.preset === b.preset &&
+    a.masterVolume === b.masterVolume &&
+    a.reverbWet === b.reverbWet &&
+    a.eqLow === b.eqLow &&
+    a.eqHigh === b.eqHigh &&
+    a.playbackRate === b.playbackRate &&
+    a.noteRelease === b.noteRelease &&
+    a.sustainMode === b.sustainMode &&
+    a.sustainAmount === b.sustainAmount
+  );
+}
+
 /**
  * Audio-clock-synchronized Tone.js engine for real-time MIDI playback & live keyboard input.
  */
@@ -496,22 +515,39 @@ export class PianoAudioEngine {
     liveAudioEngines.add(this);
   }
 
+  isInitialized(): boolean {
+    return this.initialized;
+  }
+
+  static isContextRunning(): boolean {
+    try {
+      const raw = Tone.getContext().rawContext as AudioContext | undefined;
+      return raw?.state === 'running';
+    } catch {
+      return false;
+    }
+  }
+
   async ensureStarted(config: AudioEngineConfig): Promise<boolean> {
-    this.lastAppliedConfig = config;
     liveAudioEngines.add(this);
 
     if (this.initialized) {
-      this.applyConfig(config);
-      if (isGrandPreset(config.preset)) {
+      if (!isSameAudioConfig(this.lastAppliedConfig, config)) {
+        this.applyConfig(config);
+      }
+      if (isGrandPreset(config.preset) && !this.grandPianoUsesSamples()) {
         void this.upgradeGrandSamplesIfNeeded();
       }
       return true;
     }
+    this.lastAppliedConfig = config;
     if (this.startPromise) {
       const ok = await this.startPromise;
       if (!ok || !this.initialized) return false;
-      this.applyConfig(config);
-      if (isGrandPreset(config.preset)) {
+      if (!isSameAudioConfig(this.lastAppliedConfig, config)) {
+        this.applyConfig(config);
+      }
+      if (isGrandPreset(config.preset) && !this.grandPianoUsesSamples()) {
         void this.upgradeGrandSamplesIfNeeded();
       }
       return true;

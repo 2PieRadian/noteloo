@@ -180,6 +180,7 @@ export class NoteRectLayoutPool {
   readonly items: NoteRectCandidate[];
   private readonly lastIdxByKey = new Int32Array(88);
   private readonly sortedIndices: number[] = [];
+  private readonly compareByBottomY: (a: number, b: number) => number;
   count = 0;
 
   constructor(capacity: number) {
@@ -191,6 +192,8 @@ export class NoteRectLayoutPool {
       hitY: Number.NaN,
       active: false,
     }));
+    this.compareByBottomY = (a: number, b: number): number =>
+      this.items[a]!.bottomY - this.items[b]!.bottomY;
   }
 
   reset(): void {
@@ -290,7 +293,7 @@ export class NoteRectLayoutPool {
     for (let i = 0; i < this.count; i++) {
       this.sortedIndices[i] = i;
     }
-    this.sortedIndices.sort((a, b) => this.items[a]!.bottomY - this.items[b]!.bottomY);
+    this.sortedIndices.sort(this.compareByBottomY);
     this.lastIdxByKey.fill(-1);
 
     for (let s = 0; s < this.count; s++) {

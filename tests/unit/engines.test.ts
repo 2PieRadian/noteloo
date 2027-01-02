@@ -49,6 +49,7 @@ import {
   getMidiBpmAtTime,
   getMidiTimeSignatureAtTime,
   getPianoLayoutForCount,
+  getSharedWebMidiManager,
   midiToNoteName,
   parseMidiArrayBuffer,
   queryVisibleNotes,
@@ -336,6 +337,84 @@ describe('Live Web MIDI Input & Sustain Pedal', () => {
     const sustainEvents = events.filter((e) => e.type === 'sustain');
     expect(sustainEvents.map((e) => e.sustainDown)).toEqual([true, false]);
     expect(events.filter((e) => e.type === 'note-off')).toHaveLength(1);
+  });
+
+  it('persists shared Web MIDI connection and selected device across page unmounts and remounts', async () => {
+    const sharedA = getSharedWebMidiManager();
+    const sharedB = getSharedWebMidiManager();
+    expect(sharedA).toBe(sharedB);
+    sharedA.disconnect();
+
+    let messageHandler: ((ev: MIDIMessageEvent) => void) | null = null;
+    const fakeInput = {
+      id: 'usb-kbd-1',
+      name: 'Digital Piano USB',
+      manufacturer: 'Yamaha',
+      state: 'connected' as const,
+      connection: 'open' as const,
+      get onmidimessage() {
+        return messageHandler;
+      },
+      set onmidimessage(fn: ((ev: MIDIMessageEvent) => void) | null) {
+        messageHandler = fn;
+      },
+    };
+    const fakeAccess = {
+      inputs: new Map([['usb-kbd-1', fakeInput]]),
+      onstatechange: null as (() => void) | null,
+    };
+
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevNavigator = (globalThis as { navigator?: unknown }).navigator;
+    Object.defineProperty(globalThis, 'window', {
+      value: { isSecureContext: true },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { requestMIDIAccess: vi.fn().mockResolvedValue(fakeAccess) },
+      configurable: true,
+    });
+
+    try {
+      const connStates: boolean[] = [];
+      const unsubConn = sharedA.onConnectionChanged((c) => connStates.push(c));
+
+      expect(sharedA.isConnected()).toBe(false);
+      const res = await sharedA.requestAccess();
+      expect(res.ok).toBe(true);
+      expect(sharedA.isConnected()).toBe(true);
+      expect(connStates).toEqual([true]);
+
+      sharedA.selectDevice('usb-kbd-1');
+
+      // Simulate LivePage subscribing, then unmounting when switching to Studio
+      const firstMountEvents: LiveMidiNoteEvent[] = [];
+      const unsubFirst = sharedA.onMidiEvent((e) => firstMountEvents.push(e));
+      messageHandler?.({ data: new Uint8Array([0x90, 60, 100]), timeStamp: 100 } as unknown as MIDIMessageEvent);
+      expect(firstMountEvents).toHaveLength(1);
+      unsubFirst();
+
+      // While on Studio (unsubscribed), connection & selected device stay intact
+      expect(sharedB.isConnected()).toBe(true);
+      expect(sharedB.getDevices()).toHaveLength(1);
+      expect(sharedB.getSelectedDeviceId()).toBe('usb-kbd-1');
+
+      // Simulate returning to LivePage: remounted page receives events immediately without reconnecting
+      const secondMountEvents: LiveMidiNoteEvent[] = [];
+      const unsubSecond = sharedB.onMidiEvent((e) => secondMountEvents.push(e));
+      messageHandler?.({ data: new Uint8Array([0x90, 64, 96]), timeStamp: 200 } as unknown as MIDIMessageEvent);
+      expect(firstMountEvents).toHaveLength(1);
+      expect(secondMountEvents).toHaveLength(1);
+      expect(secondMountEvents[0]?.midi).toBe(64);
+
+      unsubSecond();
+      unsubConn();
+      sharedA.disconnect();
+      expect(sharedA.isConnected()).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'window', { value: prevWindow, configurable: true });
+      Object.defineProperty(globalThis, 'navigator', { value: prevNavigator, configurable: true });
+    }
   });
 
   it('keeps falling-note key-press visuals strictly to MIDI key duration while extending audio duration for sustain', () => {

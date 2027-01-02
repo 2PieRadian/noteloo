@@ -1,13 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { PianoAudioEngine, preloadConcertGrandSamples } from '@noteloo/audio-engine';
+import { PianoAudioEngine } from '@noteloo/audio-engine';
 import {
-  WebMidiManager,
-  checkWebMidiSupport,
   midiToNoteName,
   type LiveMidiNoteEvent,
-  type MidiDeviceInfo,
 } from '@noteloo/midi-engine';
 import {
   DEFAULT_SCENE_CONFIG,
@@ -45,14 +42,22 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Loader2,
-  Piano,
   Radio,
   Save,
   Trash2,
   Usb,
 } from 'lucide-react';
 import { LiveSavedRecordingsTab } from '../components/live/LiveSavedRecordingsTab.js';
+import {
+  LiveStageTelemetry,
+  type LiveStageTelemetryHandle,
+} from '../components/live/LiveStageTelemetry.js';
+import {
+  LiveVirtualKeyboardStrip,
+  type LiveVirtualKeyboardStripHandle,
+} from '../components/live/LiveVirtualKeyboardStrip.js';
 import { Background2DControls, type Background2DPatch } from '../components/studio/Background2DControls.js';
+import { useSharedWebMidi } from '../hooks/useSharedWebMidi.js';
 import { createApiClient } from '../lib/apiClient.js';
 import { useNotelooAuth } from '../lib/authProvider.js';
 import { usePlatformTheme } from '../lib/themeProvider.js';
@@ -79,8 +84,6 @@ const QWERTY_TO_MIDI: Record<string, number> = {
   ';': 76,
 };
 
-const ON_SCREEN_KEYS = Array.from({ length: 17 }, (_, i) => 60 + i); // C4..E5
-
 export function LivePage(): React.JSX.Element {
   const { getToken } = useNotelooAuth();
   const { colors: themeColors } = usePlatformTheme();
@@ -100,19 +103,13 @@ export function LivePage(): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<NotelooSceneRenderer | null>(null);
+  const telemetryRef = useRef<LiveStageTelemetryHandle>(null);
+  const keyboardStripRef = useRef<LiveVirtualKeyboardStripHandle>(null);
   const audioEngine = useMemo(() => new PianoAudioEngine(), []);
-  const midiManager = useMemo(() => new WebMidiManager(), []);
   const liveVelocitiesRef = useRef(new Float32Array(88));
   const physicallyHeldRef = useRef<Set<number>>(new Set());
   const sustainActiveRef = useRef(false);
 
-  const support = useMemo(() => checkWebMidiSupport(), []);
-  const [devices, setDevices] = useState<MidiDeviceInfo[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('all');
-  const [connected, setConnected] = useState(false);
-  const [midiError, setMidiError] = useState<string | null>(null);
-  const [sustainActive, setSustainActive] = useState(false);
-  const [activeNoteNames, setActiveNoteNames] = useState<string[]>([]);
   const [pianoModel, setPianoModel] = useState<PianoModelType>('concert-grand');
   const [liveViewMode, setLiveViewMode] = useState<'3d' | '2d-88' | '2d-61'>('3d');
   const [keyHeight2D, setKeyHeight2D] = useState(1);
@@ -206,17 +203,7 @@ export function LivePage(): React.JSX.Element {
     return () => window.clearInterval(timer);
   }, [isRecording]);
 
-  const updateActiveNamesUi = () => {
-    const names: string[] = [];
-    for (let i = 0; i < 88; i++) {
-      if (liveVelocitiesRef.current[i]! > 0.01) {
-        names.push(midiToNoteName(i + 21));
-      }
-    }
-    setActiveNoteNames(names);
-  };
-
-  const closeRecordedNote = (midi: number, endSec: number) => {
+  const closeRecordedNote = useCallback((midi: number, endSec: number) => {
     const open = openRecordedNotesRef.current.get(midi);
     if (!open) return;
     const duration = Math.max(0.03, endSec - open.startSec);
@@ -234,41 +221,99 @@ export function LivePage(): React.JSX.Element {
       hand: midi < 60 ? 'left' : 'right',
     });
     openRecordedNotesRef.current.delete(midi);
-  };
+  }, []);
 
-  const triggerNoteOn = async (midi: number, velocity: number) => {
-    physicallyHeldRef.current.add(midi);
-    const idx = midi - 21;
-    if (idx >= 0 && idx < 88) {
-      liveVelocitiesRef.current[idx] = velocity;
-    }
-    updateActiveNamesUi();
+  const triggerNoteOn = useCallback(
+    (midi: number, velocity: number) => {
+      physicallyHeldRef.current.add(midi);
+      const idx = midi - 21;
+      if (idx >= 0 && idx < 88) {
+        liveVelocitiesRef.current[idx] = velocity;
+      }
+      if (activeTabRef.current === 'stage') {
+        rendererRef.current?.pushLiveNoteOn(midi, velocity);
+      }
+      telemetryRef.current?.syncActiveNotes(liveVelocitiesRef.current);
+      keyboardStripRef.current?.setKeyActive(midi, true);
 
-    if (isRecordingRef.current) {
-      const t = (performance.now() - recordStartPerfRef.current) / 1000;
-      openRecordedNotesRef.current.set(midi, { startSec: Math.max(0, t), velocity });
-    }
+      if (isRecordingRef.current) {
+        const t = (performance.now() - recordStartPerfRef.current) / 1000;
+        openRecordedNotesRef.current.set(midi, { startSec: Math.max(0, t), velocity });
+      }
 
-    await audioEngine.ensureStarted(liveAudioConfigRef.current);
-    if (physicallyHeldRef.current.has(midi)) {
-      audioEngine.noteOn(midi, velocity);
-    }
-  };
+      if (audioEngine.isInitialized()) {
+        audioEngine.noteOn(midi, velocity);
+      } else {
+        void audioEngine.ensureStarted(liveAudioConfigRef.current).then((ok) => {
+          if (ok && physicallyHeldRef.current.has(midi)) {
+            audioEngine.noteOn(midi, velocity);
+          }
+        });
+      }
+    },
+    [audioEngine],
+  );
 
-  const triggerNoteOff = (midi: number) => {
-    physicallyHeldRef.current.delete(midi);
-    const idx = midi - 21;
-    if (idx >= 0 && idx < 88) {
-      liveVelocitiesRef.current[idx] = 0;
-    }
-    audioEngine.noteOff(midi);
-    updateActiveNamesUi();
+  const triggerNoteOff = useCallback(
+    (midi: number) => {
+      physicallyHeldRef.current.delete(midi);
+      const idx = midi - 21;
+      if (idx >= 0 && idx < 88) {
+        liveVelocitiesRef.current[idx] = 0;
+      }
+      rendererRef.current?.pushLiveNoteOff(midi);
+      audioEngine.noteOff(midi);
+      telemetryRef.current?.syncActiveNotes(liveVelocitiesRef.current);
+      keyboardStripRef.current?.setKeyActive(midi, false);
 
-    if (isRecordingRef.current) {
-      const endSec = (performance.now() - recordStartPerfRef.current) / 1000;
-      closeRecordedNote(midi, endSec);
-    }
-  };
+      if (isRecordingRef.current) {
+        const endSec = (performance.now() - recordStartPerfRef.current) / 1000;
+        closeRecordedNote(midi, endSec);
+      }
+    },
+    [audioEngine, closeRecordedNote],
+  );
+
+  const applyLiveSustain = useCallback(
+    (down: boolean, velocity = down ? 1 : 0) => {
+      sustainActiveRef.current = down;
+      telemetryRef.current?.setSustainActive(down);
+      audioEngine.setSustain(down);
+      if (isRecordingRef.current) {
+        const t = Math.max(0, (performance.now() - recordStartPerfRef.current) / 1000);
+        recordedSustainEventsRef.current.push({
+          time: Number(t.toFixed(4)),
+          number: 64,
+          value: Number(velocity.toFixed(3)),
+          name: 'sustain',
+        });
+      }
+    },
+    [audioEngine],
+  );
+
+  const handleMidiEvent = useCallback(
+    (ev: LiveMidiNoteEvent) => {
+      if (ev.type === 'note-on') {
+        triggerNoteOn(ev.midi, ev.velocity);
+      } else if (ev.type === 'note-off') {
+        triggerNoteOff(ev.midi);
+      } else if (ev.type === 'sustain') {
+        applyLiveSustain(Boolean(ev.sustainDown), ev.velocity);
+      }
+    },
+    [triggerNoteOn, triggerNoteOff, applyLiveSustain],
+  );
+
+  const {
+    support,
+    connected,
+    devices,
+    selectedDeviceId,
+    midiError,
+    connect: connectSharedMidi,
+    selectDevice: selectSharedMidiDevice,
+  } = useSharedWebMidi({ onMidiEvent: handleMidiEvent });
 
   const handleBg2DChange = (patch: Background2DPatch) => {
     if (patch.background2DColor !== undefined) setBg2DColor(patch.background2DColor);
@@ -366,105 +411,18 @@ export function LivePage(): React.JSX.Element {
     audioEngine.applyConfig(liveAudioConfig);
   }, [audioEngine, liveAudioConfig]);
 
-  const applyLiveSustain = (down: boolean, velocity = down ? 1 : 0) => {
-    sustainActiveRef.current = down;
-    setSustainActive(down);
-    audioEngine.setSustain(down);
-    if (isRecordingRef.current) {
-      const t = Math.max(0, (performance.now() - recordStartPerfRef.current) / 1000);
-      recordedSustainEventsRef.current.push({
-        time: Number(t.toFixed(4)),
-        number: 64,
-        value: Number(velocity.toFixed(3)),
-        name: 'sustain',
-      });
-    }
-  };
-
+  // Warm audio immediately if the tab AudioContext is already unlocked (e.g. returning from Studio)
+  // and dispose only this page's audio engine on unmount while keeping shared Web MIDI connected.
   useEffect(() => {
-    preloadConcertGrandSamples();
-    const unsubDevices = midiManager.onDevicesChanged((list) => {
-      setDevices(list);
-    });
-    const unsubEvents = midiManager.onMidiEvent((ev: LiveMidiNoteEvent) => {
-      if (ev.type === 'note-on') {
-        void triggerNoteOn(ev.midi, ev.velocity);
-      } else if (ev.type === 'note-off') {
-        triggerNoteOff(ev.midi);
-      } else if (ev.type === 'sustain') {
-        applyLiveSustain(Boolean(ev.sustainDown), ev.velocity);
-      }
-    });
-
+    if (PianoAudioEngine.isContextRunning()) {
+      void audioEngine.ensureStarted(liveAudioConfigRef.current);
+    }
     return () => {
-      unsubDevices();
-      unsubEvents();
-      midiManager.disconnect();
       audioEngine.dispose();
     };
-  }, []);
+  }, [audioEngine]);
 
-  // QWERTY keyboard fallback listeners
-  useEffect(() => {
-    const held = new Set<string>();
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (activeTabRef.current !== 'stage') return;
-      if (e.repeat) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        applyLiveSustain(true, 1);
-        return;
-      }
-      const midi = QWERTY_TO_MIDI[e.key.toLowerCase()];
-      if (midi !== undefined && !held.has(e.key.toLowerCase())) {
-        held.add(e.key.toLowerCase());
-        void triggerNoteOn(midi, 0.82);
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (activeTabRef.current !== 'stage' && held.size === 0) return;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        applyLiveSustain(false, 0);
-        return;
-      }
-      const k = e.key.toLowerCase();
-      const midi = QWERTY_TO_MIDI[k];
-      if (midi !== undefined) {
-        held.delete(k);
-        triggerNoteOff(midi);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, []);
-
-  const handleConnectMidi = async () => {
-    setMidiError(null);
-    const res = await midiManager.requestAccess();
-    if (!res.ok) {
-      setMidiError(res.error);
-      setConnected(false);
-      return;
-    }
-    setDevices(res.devices);
-    setConnected(true);
-    notifyToast('Web MIDI connected', {
-      description:
-        res.devices.length > 0
-          ? `${res.devices.length} MIDI input device(s) detected.`
-          : 'No hardware keyboards plugged in yet — plug in USB MIDI anytime.',
-      variant: 'success',
-    });
-  };
-
-  const handleStartRecording = () => {
+  const handleStartRecording = useCallback(() => {
     finishedNotesRef.current = [];
     openRecordedNotesRef.current.clear();
     recordedSustainEventsRef.current = sustainActiveRef.current
@@ -475,6 +433,112 @@ export function LivePage(): React.JSX.Element {
     setRecordedNoteCount(0);
     setIsRecording(true);
     notifyToast('Live MIDI recording started', { variant: 'info' });
+  }, []);
+
+  const handleRestartRecording = useCallback(() => {
+    finishedNotesRef.current = [];
+    openRecordedNotesRef.current.clear();
+    recordedSustainEventsRef.current = sustainActiveRef.current
+      ? [{ time: 0, number: 64, value: 1, name: 'sustain' }]
+      : [];
+    recordStartPerfRef.current = performance.now();
+    setRecordingElapsedSec(0);
+    setRecordedNoteCount(0);
+    setIsRecording(true);
+    notifyToast('Recording restarted', {
+      description: 'Previous take discarded — fresh recording started.',
+      variant: 'info',
+    });
+  }, []);
+
+  // QWERTY keyboard fallback & recording Space-to-restart shortcut
+  useEffect(() => {
+    const held = new Set<string>();
+    let spaceHeldForSustain = false;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeTabRef.current !== 'stage') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.code === 'Space') {
+        if (isRecordingRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) {
+            handleRestartRecording();
+          }
+          return;
+        }
+        if (e.repeat) return;
+        e.preventDefault();
+        spaceHeldForSustain = true;
+        applyLiveSustain(true, 1);
+        return;
+      }
+      if (e.repeat) return;
+      const midi = QWERTY_TO_MIDI[e.key.toLowerCase()];
+      if (midi !== undefined && !held.has(e.key.toLowerCase())) {
+        held.add(e.key.toLowerCase());
+        triggerNoteOn(midi, 0.82);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (activeTabRef.current !== 'stage' && held.size === 0 && !spaceHeldForSustain) return;
+      if (e.code === 'Space') {
+        if (spaceHeldForSustain) {
+          e.preventDefault();
+          spaceHeldForSustain = false;
+          applyLiveSustain(false, 0);
+          return;
+        }
+        if (isRecordingRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        return;
+      }
+      const k = e.key.toLowerCase();
+      const midi = QWERTY_TO_MIDI[k];
+      if (midi !== undefined) {
+        held.delete(k);
+        triggerNoteOff(midi);
+      }
+    };
+    const onBlur = () => {
+      for (const k of held) {
+        const midi = QWERTY_TO_MIDI[k];
+        if (midi !== undefined) triggerNoteOff(midi);
+      }
+      held.clear();
+      if (spaceHeldForSustain) {
+        spaceHeldForSustain = false;
+        applyLiveSustain(false, 0);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [triggerNoteOn, triggerNoteOff, applyLiveSustain, handleRestartRecording]);
+
+  const handleConnectMidi = async () => {
+    const res = await connectSharedMidi();
+    if (!res.ok) return;
+    notifyToast('Web MIDI connected', {
+      description:
+        res.devices.length > 0
+          ? `${res.devices.length} MIDI input device(s) detected.`
+          : 'No hardware keyboards plugged in yet — plug in USB MIDI anytime.',
+      variant: 'success',
+    });
   };
 
   const handleDiscardRecording = () => {
@@ -770,10 +834,7 @@ export function LivePage(): React.JSX.Element {
           {connected && (
             <Select
               value={selectedDeviceId}
-              onValueChange={(id) => {
-                setSelectedDeviceId(id);
-                midiManager.selectDevice(id === 'all' ? null : id);
-              }}
+              onValueChange={selectSharedMidiDevice}
             >
               <SelectTrigger className="w-48">
                 <SelectValue placeholder="All MIDI inputs" />
@@ -821,10 +882,14 @@ export function LivePage(): React.JSX.Element {
             </Button>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="destructive" className="font-mono text-[10px]">
+              <Badge
+                variant="destructive"
+                className="font-mono text-[10px]"
+                title="Press Space to discard and immediately start a fresh recording"
+              >
                 REC {Math.floor(recordingElapsedSec / 60)}:
                 {String(Math.floor(recordingElapsedSec % 60)).padStart(2, '0')} •{' '}
-                {recordedNoteCount} notes
+                {recordedNoteCount} notes • Space: Restart
               </Badge>
               <Button
                 size="sm"
@@ -903,97 +968,26 @@ export function LivePage(): React.JSX.Element {
         <div ref={containerRef} className="relative min-h-0 flex-1">
           <canvas ref={canvasRef} className="block h-full w-full" />
 
-          {/* Live Telemetry Overlay */}
-          <div className="pointer-events-none absolute left-4 top-4 flex flex-wrap items-center gap-2">
-            <Badge variant={connected ? 'cyan' : 'secondary'}>
-              {connected ? `MIDI Ready (${devices.length} devices)` : 'Virtual Keyboard Mode'}
-            </Badge>
-            {sustainActive && <Badge variant="default">Sustain Pedal Down</Badge>}
-            {activeNoteNames.length > 0 && (
-              <Badge variant="secondary" className="font-mono text-[#22D3EE]">
-                {activeNoteNames.join(' ')}
-              </Badge>
-            )}
-          </div>
+          {/* Live Telemetry Overlay (direct DOM updates, zero React re-renders while playing) */}
+          <LiveStageTelemetry
+            ref={telemetryRef}
+            connected={connected}
+            deviceCount={devices.length}
+          />
         </div>
 
         {/* Interactive Virtual / QWERTY Fallback Strip */}
-      <div className="border-t border-[#292933] bg-[#121216] px-4 py-3 noteloo-interactive">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#A1A1AA]">
-          <span className="inline-flex items-center gap-1.5">
-            <Piano className="h-3.5 w-3.5 text-[#8B5CF6]" />
-            Interactive Piano Strip — Play with mouse, touch, or QWERTY keys (A–L, Space = Sustain)
-          </span>
-          <div className="flex flex-wrap items-center gap-3">
-            <Select
-              value={audioPreset}
-              onValueChange={(v) => setAudioPreset(v as AudioEngineConfig['preset'])}
-            >
-              <SelectTrigger aria-label="Piano Sound Preset" className="h-7 w-44 text-[11px]">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="salamander">Salamander</SelectItem>
-                <SelectItem value="reference-grand">Reference Grand Piano</SelectItem>
-                <SelectItem value="rich-grand">Rich Grand Piano</SelectItem>
-                <SelectItem value="concert-grand">Concert Grand Piano</SelectItem>
-                <SelectItem value="electric-rhodes">Electric Rhodes</SelectItem>
-                <SelectItem value="aurora-synth">Aurora Synth</SelectItem>
-                <SelectItem value="soft-felt">Soft Felt Piano</SelectItem>
-              </SelectContent>
-            </Select>
-            <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1">
-              <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Release</span>
-              <Slider
-                aria-label="Acoustic Release"
-                className="w-20"
-                value={[noteRelease]}
-                min={0.05}
-                max={2.5}
-                step={0.05}
-                onValueChange={([v]) => v !== undefined && setNoteRelease(v)}
-              />
-              <span className="w-9 font-mono text-[10px] text-[#E4E4E7]">
-                {noteRelease.toFixed(2)}s
-              </span>
-            </div>
-            <div className="flex items-center gap-2 rounded-lg border border-[#292933] bg-[#09090B] px-2.5 py-1">
-              <span className="whitespace-nowrap text-[11px] text-[#A1A1AA]">Hold Sustain</span>
-              <Switch
-                aria-label="Hold Sustain Pedal"
-                checked={sustainLocked}
-                onCheckedChange={(v) => setSustainLocked(v)}
-              />
-            </div>
-            <span className="font-mono">Middle C = A (C4)</span>
-          </div>
-        </div>
-        <div className="flex h-16 gap-1 overflow-x-auto">
-          {ON_SCREEN_KEYS.map((midi) => {
-            const name = midiToNoteName(midi);
-            const isSharp = name.includes('#');
-            const isActive = activeNoteNames.includes(name);
-            return (
-              <button
-                key={midi}
-                type="button"
-                onMouseDown={() => void triggerNoteOn(midi, 0.85)}
-                onMouseUp={() => triggerNoteOff(midi)}
-                onMouseLeave={() => isActive && triggerNoteOff(midi)}
-                className={`flex flex-1 min-w-[36px] flex-col items-center justify-end rounded-md border pb-1.5 font-mono text-[10px] transition-colors ${
-                  isActive
-                    ? 'border-[#22D3EE] bg-[#8B5CF6] text-white'
-                    : isSharp
-                      ? 'border-[#292933] bg-[#09090B] text-[#A1A1AA] hover:bg-[#1C1C23]'
-                      : 'border-[#292933] bg-[#1C1C23] text-[#E4E4E7] hover:bg-[#292933]'
-                }`}
-              >
-                {name}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+        <LiveVirtualKeyboardStrip
+          ref={keyboardStripRef}
+          audioPreset={audioPreset}
+          onAudioPresetChange={setAudioPreset}
+          noteRelease={noteRelease}
+          onNoteReleaseChange={setNoteRelease}
+          sustainLocked={sustainLocked}
+          onSustainLockedChange={setSustainLocked}
+          onNoteOn={triggerNoteOn}
+          onNoteOff={triggerNoteOff}
+        />
       </div>
     </div>
   );

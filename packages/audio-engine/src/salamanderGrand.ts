@@ -1310,6 +1310,10 @@ export class SalamanderGrandInstrument {
     return buf;
   }
 
+  private hasPlayableSample(sample: string): boolean {
+    return this.audioBufferCache.has(sample) || decodedCache.entries.has(sample);
+  }
+
   private resolvePlayableRegion(
     midi: number,
     velocity01: number,
@@ -1353,60 +1357,60 @@ export class SalamanderGrandInstrument {
 
     const anchorLayers = this.sfzBank.notesByAnchor.get(exact.pitchKeycenter) ?? [];
     let bestRegion: SalamanderNoteRegion | null = null;
-    let bestBuffer: AudioBuffer | null = null;
     let bestDist = Infinity;
 
     for (const candidate of anchorLayers) {
-      const buf = this.getOrCreateAudioBuffer(candidate.sample);
-      if (!buf) continue;
+      if (!this.hasPlayableSample(candidate.sample)) continue;
       const dist = Math.abs(candidate.velocityLayer - exact.velocityLayer);
       if (dist < bestDist) {
         bestDist = dist;
         bestRegion = candidate;
-        bestBuffer = buf;
       }
     }
 
-    if (bestRegion && bestBuffer) {
-      this.substitutedLayerHits++;
-      const comp = clamp(
-        approxLayerRmsScale(exact.velocityLayer) / approxLayerRmsScale(bestRegion.velocityLayer),
-        0.35,
-        1.40,
-      );
-      return { region: bestRegion, buffer: bestBuffer, layerCompensation: comp };
+    if (bestRegion) {
+      const bestBuffer = this.getOrCreateAudioBuffer(bestRegion.sample);
+      if (bestBuffer) {
+        this.substitutedLayerHits++;
+        const comp = clamp(
+          approxLayerRmsScale(exact.velocityLayer) / approxLayerRmsScale(bestRegion.velocityLayer),
+          0.35,
+          1.40,
+        );
+        return { region: bestRegion, buffer: bestBuffer, layerCompensation: comp };
+      }
     }
 
     // If this specific anchor is not yet decoded, transpose the nearest already-decoded
     // real Salamander WAV anchor so every note keeps the exact same Yamaha C5 timbre
     let nearestRegion: SalamanderNoteRegion | null = null;
-    let nearestBuffer: AudioBuffer | null = null;
     let nearestPitchDist = Infinity;
     let nearestVelDist = Infinity;
     for (const [anchorMidi, regions] of this.sfzBank.notesByAnchor) {
       const pitchDist = Math.abs(anchorMidi - midi);
       if (pitchDist > nearestPitchDist) continue;
       for (const candidate of regions) {
-        const buf = this.getOrCreateAudioBuffer(candidate.sample);
-        if (!buf) continue;
+        if (!this.hasPlayableSample(candidate.sample)) continue;
         const velDist = Math.abs(candidate.velocityLayer - exact.velocityLayer);
         if (pitchDist < nearestPitchDist || (pitchDist === nearestPitchDist && velDist < nearestVelDist)) {
           nearestPitchDist = pitchDist;
           nearestVelDist = velDist;
           nearestRegion = candidate;
-          nearestBuffer = buf;
         }
       }
     }
 
-    if (nearestRegion && nearestBuffer) {
-      this.substitutedLayerHits++;
-      const comp = clamp(
-        approxLayerRmsScale(exact.velocityLayer) / approxLayerRmsScale(nearestRegion.velocityLayer),
-        0.35,
-        1.40,
-      );
-      return { region: nearestRegion, buffer: nearestBuffer, layerCompensation: comp };
+    if (nearestRegion) {
+      const nearestBuffer = this.getOrCreateAudioBuffer(nearestRegion.sample);
+      if (nearestBuffer) {
+        this.substitutedLayerHits++;
+        const comp = clamp(
+          approxLayerRmsScale(exact.velocityLayer) / approxLayerRmsScale(nearestRegion.velocityLayer),
+          0.35,
+          1.40,
+        );
+        return { region: nearestRegion, buffer: nearestBuffer, layerCompensation: comp };
+      }
     }
 
     return { region: exact, buffer: null, layerCompensation: 1 };

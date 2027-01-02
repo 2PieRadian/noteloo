@@ -124,21 +124,22 @@ export const PIANO_61_KEY_BY_MIDI: Map<number, PianoKeyGeometry> = new Map(
   PIANO_61_KEYS.map((k) => [k.midi, k]),
 );
 
+const PIANO_88_LAYOUT = {
+  keys: PIANO_88_KEYS,
+  keyByMidi: PIANO_KEY_BY_MIDI,
+  totalWidth: PIANO_TOTAL_WIDTH,
+};
+
+const PIANO_61_LAYOUT = {
+  keys: PIANO_61_KEYS,
+  keyByMidi: PIANO_61_KEY_BY_MIDI,
+  totalWidth: PIANO_61_WIDTH,
+};
+
 export function getPianoLayoutForCount(keyCount: 88 | 61): {
   keys: PianoKeyGeometry[];
   keyByMidi: Map<number, PianoKeyGeometry>;
   totalWidth: number;
 } {
-  if (keyCount === 61) {
-    return {
-      keys: PIANO_61_KEYS,
-      keyByMidi: PIANO_61_KEY_BY_MIDI,
-      totalWidth: PIANO_61_WIDTH,
-    };
-  }
-  return {
-    keys: PIANO_88_KEYS,
-    keyByMidi: PIANO_KEY_BY_MIDI,
-    totalWidth: PIANO_TOTAL_WIDTH,
-  };
+  return keyCount === 61 ? PIANO_61_LAYOUT : PIANO_88_LAYOUT;
 }

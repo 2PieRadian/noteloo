@@ -64,12 +64,18 @@ export function checkWebMidiSupport(): WebMidiSupportInfo {
 
 export type MidiEventListener = (event: LiveMidiNoteEvent) => void;
 export type DevicesChangedListener = (devices: MidiDeviceInfo[]) => void;
+export type ConnectionChangedListener = (connected: boolean) => void;
 
 export class WebMidiManager {
   private access: MIDIAccess | null = null;
   private activeInputId: string | null = null;
   private readonly eventListeners = new Set<MidiEventListener>();
   private readonly deviceListeners = new Set<DevicesChangedListener>();
+  private readonly connectionListeners = new Set<ConnectionChangedListener>();
+
+  isConnected(): boolean {
+    return this.access !== null;
+  }
 
   async requestAccess(): Promise<{ ok: true; devices: MidiDeviceInfo[] } | { ok: false; error: string }> {
     const support = checkWebMidiSupport();
@@ -77,13 +83,24 @@ export class WebMidiManager {
       return { ok: false, error: support.reason ?? 'Web MIDI unavailable' };
     }
     try {
-      this.access = await navigator.requestMIDIAccess({ sysex: false });
+      const nextAccess = await navigator.requestMIDIAccess({ sysex: false });
+      if (this.access && this.access !== nextAccess) {
+        this.access.inputs.forEach((input) => {
+          input.onmidimessage = null;
+        });
+        this.access.onstatechange = null;
+      }
+      const wasConnected = this.access !== null;
+      this.access = nextAccess;
       this.access.onstatechange = () => {
         this.bindInputs();
         this.emitDevices();
       };
       this.bindInputs();
       const devices = this.getDevices();
+      if (!wasConnected) {
+        this.emitConnection(true);
+      }
       this.emitDevices();
       return { ok: true, devices };
     } catch (err) {
@@ -129,12 +146,22 @@ export class WebMidiManager {
     return () => this.deviceListeners.delete(listener);
   }
 
+  onConnectionChanged(listener: ConnectionChangedListener): () => void {
+    this.connectionListeners.add(listener);
+    return () => this.connectionListeners.delete(listener);
+  }
+
   private emitDevices(): void {
     const devices = this.getDevices();
     for (const l of this.deviceListeners) l(devices);
   }
 
+  private emitConnection(connected: boolean): void {
+    for (const l of this.connectionListeners) l(connected);
+  }
+
   private emitEvent(ev: LiveMidiNoteEvent): void {
+    if (this.eventListeners.size === 0) return;
     for (const l of this.eventListeners) l(ev);
   }
 
@@ -197,6 +224,7 @@ export class WebMidiManager {
   }
 
   disconnect(): void {
+    const wasConnected = this.access !== null;
     if (this.access) {
       this.access.inputs.forEach((input) => {
         input.onmidimessage = null;
@@ -204,5 +232,23 @@ export class WebMidiManager {
       this.access.onstatechange = null;
     }
     this.access = null;
+    if (wasConnected) {
+      this.emitConnection(false);
+      this.emitDevices();
+    }
   }
+}
+
+let sharedWebMidiManager: WebMidiManager | null = null;
+
+/**
+ * Returns the app-wide singleton WebMidiManager so active Web MIDI connections
+ * and selected input devices persist across route transitions (e.g., Live MIDI
+ * <-> Studio <-> Practice).
+ */
+export function getSharedWebMidiManager(): WebMidiManager {
+  if (!sharedWebMidiManager) {
+    sharedWebMidiManager = new WebMidiManager();
+  }
+  return sharedWebMidiManager;
 }

@@ -879,6 +879,13 @@ export class NotelooSceneRenderer {
   }));
   private liveBarCursor = 0;
   private readonly activeLiveBarByKey: (LiveNoteBar | null)[] = new Array(88).fill(null);
+  private usingExplicitLiveEvents = false;
+  private readonly liveEventCap = 256;
+  private readonly liveEventMidi = new Uint8Array(256);
+  private readonly liveEventVel = new Float32Array(256);
+  private readonly liveEventIsOn = new Uint8Array(256);
+  private liveEventHead = 0;
+  private liveEventTail = 0;
 
   // Instanced falling notes (customizable simple rectangles, no trails)
   private noteMesh!: THREE.InstancedMesh;
@@ -943,7 +950,6 @@ export class NotelooSceneRenderer {
   private readonly tempColorB = new THREE.Color();
   private readonly baseWhiteColor = new THREE.Color('#F4F4F5');
   private readonly baseBlackColor = new THREE.Color('#18181B');
-  private prevNoteCount = 0;
   private prevPillarCount = 0;
   private prevParticleCount = 0;
   private prevRippleCount = 0;
@@ -1595,6 +1601,88 @@ export class NotelooSceneRenderer {
     if (!enabled) {
       for (const b of this.liveBars) b.active = false;
       this.activeLiveBarByKey.fill(null);
+      this.liveEventHead = 0;
+      this.liveEventTail = 0;
+      this.usingExplicitLiveEvents = false;
+    }
+  }
+
+  /**
+   * Queues an exact live MIDI note-on event so rapid staccato taps and
+   * same-frame re-strikes never merge or drop between animation frames.
+   */
+  pushLiveNoteOn(midi: number, velocity: number): void {
+    if (!this.liveNoteMode || midi < 21 || midi > 108) return;
+    this.usingExplicitLiveEvents = true;
+    const nextTail = (this.liveEventTail + 1) % this.liveEventCap;
+    if (nextTail === this.liveEventHead) {
+      this.liveEventHead = (this.liveEventHead + 1) % this.liveEventCap;
+    }
+    this.liveEventMidi[this.liveEventTail] = midi;
+    this.liveEventVel[this.liveEventTail] = Math.max(0.02, Math.min(1, velocity));
+    this.liveEventIsOn[this.liveEventTail] = 1;
+    this.liveEventTail = nextTail;
+  }
+
+  /**
+   * Queues an exact live MIDI note-off event to cleanly detach the rising note bar.
+   */
+  pushLiveNoteOff(midi: number): void {
+    if (!this.liveNoteMode || midi < 21 || midi > 108) return;
+    this.usingExplicitLiveEvents = true;
+    const nextTail = (this.liveEventTail + 1) % this.liveEventCap;
+    if (nextTail === this.liveEventHead) {
+      this.liveEventHead = (this.liveEventHead + 1) % this.liveEventCap;
+    }
+    this.liveEventMidi[this.liveEventTail] = midi;
+    this.liveEventVel[this.liveEventTail] = 0;
+    this.liveEventIsOn[this.liveEventTail] = 0;
+    this.liveEventTail = nextTail;
+  }
+
+  private allocateLiveBar(): LiveNoteBar {
+    // Prefer an inactive slot first so currently rising or held bars are never prematurely evicted
+    for (let step = 0; step < MAX_LIVE_BARS; step++) {
+      const idx = (this.liveBarCursor + step) % MAX_LIVE_BARS;
+      const cand = this.liveBars[idx]!;
+      if (!cand.active) {
+        this.liveBarCursor = (idx + 1) % MAX_LIVE_BARS;
+        return cand;
+      }
+    }
+    // Fall back to evicting the oldest already-released bar (skip currently held bars)
+    for (let step = 0; step < MAX_LIVE_BARS; step++) {
+      const idx = (this.liveBarCursor + step) % MAX_LIVE_BARS;
+      const cand = this.liveBars[idx]!;
+      if (cand.endTime !== null) {
+        this.liveBarCursor = (idx + 1) % MAX_LIVE_BARS;
+        return cand;
+      }
+    }
+    const bar = this.liveBars[this.liveBarCursor]!;
+    this.liveBarCursor = (this.liveBarCursor + 1) % MAX_LIVE_BARS;
+    return bar;
+  }
+
+  private startLiveBar(keyIdx: number, velocity: number): void {
+    const prevOpen = this.activeLiveBarByKey[keyIdx];
+    if (prevOpen && prevOpen.endTime === null) {
+      prevOpen.endTime = this.elapsedClock;
+    }
+    const bar = this.allocateLiveBar();
+    bar.active = true;
+    bar.midi = 21 + keyIdx;
+    bar.startTime = this.elapsedClock;
+    bar.endTime = null;
+    bar.velocity = velocity;
+    this.activeLiveBarByKey[keyIdx] = bar;
+  }
+
+  private stopLiveBar(keyIdx: number): void {
+    const activeBar = this.activeLiveBarByKey[keyIdx];
+    if (activeBar) {
+      activeBar.endTime = this.elapsedClock;
+      this.activeLiveBarByKey[keyIdx] = null;
     }
   }
 
@@ -2002,6 +2090,8 @@ export class NotelooSceneRenderer {
     for (const r of this.ripples) r.active = false;
     for (const b of this.liveBars) b.active = false;
     this.activeLiveBarByKey.fill(null);
+    this.liveEventHead = 0;
+    this.liveEventTail = 0;
     this.activeKeyVelocities.fill(0);
     this.prevKeyVelocities.fill(0);
     this.activeKeyHands.fill(0);
@@ -2154,23 +2244,28 @@ export class NotelooSceneRenderer {
 
     // Track rising live note bars when in liveNoteMode (notes start at keys and travel to top)
     if (this.liveNoteMode) {
-      for (let i = 0; i < 88; i++) {
-        const vel = this.activeKeyVelocities[i]!;
-        const prevVel = this.prevKeyVelocities[i]!;
-        if (vel > 0.01 && prevVel <= 0.01) {
-          const bar = this.liveBars[this.liveBarCursor]!;
-          this.liveBarCursor = (this.liveBarCursor + 1) % MAX_LIVE_BARS;
-          bar.active = true;
-          bar.midi = 21 + i;
-          bar.startTime = this.elapsedClock;
-          bar.endTime = null;
-          bar.velocity = vel;
-          this.activeLiveBarByKey[i] = bar;
-        } else if (vel <= 0.01 && prevVel > 0.01) {
-          const activeBar = this.activeLiveBarByKey[i];
-          if (activeBar) {
-            activeBar.endTime = this.elapsedClock;
-            this.activeLiveBarByKey[i] = null;
+      if (this.usingExplicitLiveEvents) {
+        while (this.liveEventHead !== this.liveEventTail) {
+          const midi = this.liveEventMidi[this.liveEventHead]!;
+          const vel = this.liveEventVel[this.liveEventHead]!;
+          const isOn = this.liveEventIsOn[this.liveEventHead]! === 1;
+          this.liveEventHead = (this.liveEventHead + 1) % this.liveEventCap;
+          const keyIdx = midi - 21;
+          if (keyIdx < 0 || keyIdx >= 88) continue;
+          if (isOn) {
+            this.startLiveBar(keyIdx, vel);
+          } else {
+            this.stopLiveBar(keyIdx);
+          }
+        }
+      } else {
+        for (let i = 0; i < 88; i++) {
+          const vel = this.activeKeyVelocities[i]!;
+          const prevVel = this.prevKeyVelocities[i]!;
+          if (vel > 0.01 && prevVel <= 0.01) {
+            this.startLiveBar(i, vel);
+          } else if (vel <= 0.01 && prevVel > 0.01) {
+            this.stopLiveBar(i);
           }
         }
       }
@@ -2354,13 +2449,22 @@ export class NotelooSceneRenderer {
     }
 
     this.noteMesh.count = renderedNotes;
-    if (renderedNotes > 0 || this.prevNoteCount > 0) {
+    if (renderedNotes > 0) {
+      this.noteMesh.instanceMatrix.clearUpdateRanges();
+      this.noteMesh.instanceMatrix.addUpdateRange(0, renderedNotes * 16);
       this.noteMesh.instanceMatrix.needsUpdate = true;
-      if (this.noteMesh.instanceColor) this.noteMesh.instanceColor.needsUpdate = true;
+      if (this.noteMesh.instanceColor) {
+        this.noteMesh.instanceColor.clearUpdateRanges();
+        this.noteMesh.instanceColor.addUpdateRange(0, renderedNotes * 3);
+        this.noteMesh.instanceColor.needsUpdate = true;
+      }
+      this.noteOpacityAttr.clearUpdateRanges();
+      this.noteOpacityAttr.addUpdateRange(0, renderedNotes);
       this.noteOpacityAttr.needsUpdate = true;
+      this.noteNotchAttr.clearUpdateRanges();
+      this.noteNotchAttr.addUpdateRange(0, renderedNotes * 4);
       this.noteNotchAttr.needsUpdate = true;
     }
-    this.prevNoteCount = renderedNotes;
 
     // 2. Animate Keys (3D or 2D) + Spawn Triggered Effects on Note Onset
     const qualityMult = QUALITY_PRESETS[this.quality].particleMultiplier;
